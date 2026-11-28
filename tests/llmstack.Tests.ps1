@@ -759,6 +759,13 @@ Describe 'Open WebUI virtualenv' {
     $out | Should -Not -Match 'Rebuilding'
     $Script:UvCalls.Count | Should -Be 1
   }
+  # Open WebUI 0.13.5 crashes at startup on Windows (dir='/tmp'), 2026-11-28.
+  It 'installs Open WebUI with 0.13.5 excluded, torch from the CPU index first' {
+    [void](Install-LlmWebUIPackages)
+    $py = Join-Path $Script:VenvDir 'Scripts\python.exe'
+    $Script:UvCalls[0] | Should -Be "pip install --python $py --upgrade torch --index-url https://download.pytorch.org/whl/cpu"
+    $Script:UvCalls[1] | Should -Be "pip install --python $py --upgrade-package open-webui open-webui!=0.13.5"
+  }
 }
 
 # ===========================================================================
