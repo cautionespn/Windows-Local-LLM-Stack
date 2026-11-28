@@ -136,7 +136,7 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-Uninstall` | Guided teardown. Asks before removing each piece. |
 | `-CheckModels` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
 | `-RefreshCatalog` | Write `models.catalog.proposed` for review; never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `-Discover` to also scan the 60 newest library families. |
-| `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. |
+| `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. Add `-AcceptNew` to add the new models of your own families as live rows. |
 | `-Start`, `-Stop` | Start or stop the services (what `llmstart` and `llmstop` run). |
 | `-Version`, `-Help` | |
 
@@ -152,6 +152,7 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-NoModel` | Install the services without downloading a model. |
 | `-OllamaVersion X.Y.Z` | Install this Ollama release instead of the latest. |
 | `-Yes` | Answer the install's own "go ahead?" question. It never answers removal, uninstall or Docker Desktop questions. |
+| `-AcceptNew` | With the refresh modes: new models from the families already in your catalogue become live rows, so they can be picked; `-Discover` finds stay suggestions. |
 | `-Discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (can take a few minutes; progress shown). |
 
 Settings are stored in `C:\ProgramData\llmstack\config.json`. A later run reads them, and parameters override them. Ports must be 1–65535 and are checked as soon as the script starts, in every mode.
@@ -199,8 +200,9 @@ Picks come from `C:\ProgramData\llmstack\models.catalog`, a text file you can ed
 - `-CheckModels`, `-RefreshCatalog` and `-RefreshCatalogApply` keep it current.
   - Dead tags are commented out in place.
   - New models are suggested only as `# REVIEW:` comments. The registry can't list a family's tags, so they come from each family's tags page on ollama.com, one per model: `latest` and builds such as `-q4_K_M` or `-bf16` are left out, and a tag that serves the same model as one you have is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
-  - Suggestions arrive with SIZE (from the registry manifest, rounded up) and, for tags such as `35b-a3b`, ARCH `moe` filled in. MIN_RAM, ROLE and NOTES stay `REVIEW`, so nothing is recommended until you finish the row.
-  - `-Recommend` and `-SyncModels` say how many suggestions are waiting and which would fit this machine.
+  - Suggestions arrive complete: SIZE from the registry manifest (rounded up); MIN_RAM as the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and up) the model fits within 72% of, the same rule that gives every built-in row; ARCH `moe` when the tag (`35b-a3b`) or the model's ollama.com page (`qwen35moe`) says so, otherwise `dense`; ROLE from the family's capabilities (a `daily` row, plus `vision` and `reasoning` rows; coder models get `coding` only; embedding models are never suggested); and NOTES saying when and why.
+  - By default each row is a `# REVIEW:` comment. `-RefreshCatalogApply -AcceptNew` adds the new models of the families already in your catalogue as live rows instead, including waiting suggestions that are still published, can be sized and aren't an alias of a model you have (any it can't accept keep their one comment); you still see the diff and confirm once. If a family's ollama.com page can't be read, nothing from that family is accepted that run. Families found by `-Discover` always stay suggestions, so an unfamiliar model can't become a pick unseen.
+  - `-Recommend` and `-SyncModels` say how many suggestions are waiting, which would fit this machine, and how to adopt them.
   - Only a confirmed apply sets `Last-Updated`.
   - Every registry check is fail-soft: offline, nothing changes.
 
@@ -364,6 +366,12 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 `PROMPT.md` is the full specification the script is built to, exported from the maintainer's spec set; don't edit it by hand. `LLMSTACK_DATA_DIR` and `LLMSTACK_PROGRAM_DIR` move the data and program folders. `LLMSTACK_ALLOW_SERVER=1` lets CI install on Windows Server.
 
 ## Changelog
+
+### v1.3.0
+- **Suggestions arrive complete.** `-RefreshCatalog` now fills in MIN_RAM (from the size, by a rule that reproduces every built-in row), ARCH (from the tag or the model's ollama.com page), ROLE (from the family's capabilities; coding for coder models; embedding models skipped) and NOTES. Nothing needs hand-editing.
+- **`-AcceptNew`** adds the new models of the families already in your catalogue as live rows in one confirmed `-RefreshCatalogApply`, including waiting suggestions. Models found by `-Discover` stay suggestions. The same change as MacOS-Local-LLM-Stack 3.9.0.
+- **Verified:** Pester tests with the page fetcher mocked, with the same cases as macOS, including an accepted model then picked on a 24 GB GPU and the MIN_RAM rule against every built-in row; the flow was also smoke-run in PowerShell 7. **Not verified:** a real refresh on a Windows PC with this version.
+- **`PROMPT.md`** updated from the maintainer's spec.
 
 ### v1.2.0
 - **Fresh installs and `-Update` work again.** Open WebUI 0.13.5 (released 2026-11-25) crashes at startup on Windows, because it creates a temporary folder under `/tmp`, which Windows doesn't have. The installer now asks for any Open WebUI release except 0.13.5, so a later fixed release is still picked up, and `-Update` moves an install already on 0.13.5 back to 0.13.4. Verified by the end-to-end installs on Windows 11 ARM64 and Windows Server 2025 x64.
