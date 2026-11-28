@@ -366,6 +366,7 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 ## Changelog
 
 ### v1.2.0
+- **Fresh installs and `-Update` work again.** Open WebUI 0.13.5 (released 2026-11-25) crashes at startup on Windows, because it creates a temporary folder under `/tmp`, which Windows doesn't have. The installer now asks for any Open WebUI release except 0.13.5, so a later fixed release is still picked up, and `-Update` moves an install already on 0.13.5 back to 0.13.4. Verified by the end-to-end installs on Windows 11 ARM64 and Windows Server 2025 x64.
 - **Catalogue refresh finds the models that actually exist.** `-RefreshCatalog` used to guess tags from a fixed list of sizes, so it never saw sizes like `35b` or `122b`, and `-Discover` kept only families with a `:latest` tag, which hid families such as `qwen3.8-flash-next`. It now reads each family's tags page on ollama.com (the registry has no tag list) and keeps one tag per model, skipping builds and aliases. Suggestions come with SIZE, and ARCH for MoE tags, filled in, but stay commented out until you review them. A family whose page can't be read falls back to the old size probes.
 - **`-Discover` scans the 60 newest families** from `ollama.com/library?sort=newest`, with a progress line per family, and no longer needs a `:latest` tag.
 - **Suggestions are no longer silent.** `-Recommend` and `-SyncModels` say how many `# REVIEW:` suggestions are waiting and which would fit this machine. The same change as MacOS-Local-LLM-Stack 3.8.0.

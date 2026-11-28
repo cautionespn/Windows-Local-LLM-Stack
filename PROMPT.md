@@ -37,7 +37,7 @@
 | Repository | `cautionespn/Windows-Local-LLM-Stack` (public, GPL v3) |
 | Current version | 1.2.0 (2026-11-28), tag `1.2.0` |
 | Catalogue generation | 3.4.0 |
-| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 90 Pester tests on 5.1 and 7 |
+| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 91 Pester tests on 5.1 and 7 |
 | Not verified | local SearXNG in Docker Desktop and the Docker Desktop install (hosted Windows runners cannot run Linux containers), real GPU hardware, Windows 11 x64 (no hosted runner) |
 
 ---
@@ -156,7 +156,9 @@ The deliverables are:
      - `Test-LlmVenvMatches` reads the venv's `pyvenv.cfg`. On arm64 the `home` line must name an x64 Python (`x86_64`); on amd64 any venv matches. A missing `python.exe` or `pyvenv.cfg` never matches.
      - Install and `-Update` both call `Initialize-LlmVenv`. It creates the venv when there is none. When the venv doesn't match, as with a 1.0.2 native-ARM64 venv, it says so, removes the folder and creates it again. The folder holds programs only; Open WebUI's data lives in `%ProgramData%\llmstack\open-webui`.
   2. `uv pip install --python <venv>\Scripts\python.exe --upgrade torch --index-url https://download.pytorch.org/whl/cpu`
-  3. `--upgrade-package open-webui open-webui`
+  3. `--upgrade-package open-webui "open-webui!=0.13.5"`. The requirement comes from `$Script:OpenWebUIRequirement`.
+     - Open WebUI 0.13.5 (2026-11-25) crashes at import on Windows: `open_webui/utils/machines/managed.py` calls `tempfile.mkdtemp(..., dir='/tmp')`, and `/tmp` doesn't exist there (`FileNotFoundError: [WinError 3]`, both CI runners, 2026-11-28). 0.13.4 doesn't have that line (both wheels checked).
+     - Excluding that one release keeps later releases flowing in, and on `-Update` it moves a venv already on 0.13.5 back to the newest good release. Re-check each new Open WebUI release; if a later one still has the line, add it to the exclusion.
 
 **The secret key.**
 - Never on the command line or in the service registry environment: `sc qc` and the registry are readable by any user.
@@ -728,15 +730,15 @@ Job timeouts: lint 10 min, unit 15, catalogue 5, end-to-end 75. The sync and uni
   - `LLMSTACK_RESUME_PAUSE="5`n"` is ignored (a child PowerShell prints a pause of 10).
   - A pipeline stop during the pause, run in a child PowerShell that overrides `Start-Sleep` to throw `PipelineStoppedException`, prints the interrupted message.
 
-- **1.2.0 additions:** the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, aliases of kept and pending suggestions on a second refresh, a latest-only page, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
+- **1.2.0 additions:** `Install-LlmWebUIPackages` passes `open-webui!=0.13.5` to uv; the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, aliases of kept and pending suggestions on a second refresh, a latest-only page, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
 
-Total: 90 tests (83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
+Total: 91 tests (83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
 
 ## Appendix — Version history
 
 | Version | Change |
 |---|---|
-| 1.2.0 (2026-11-28) | `-RefreshCatalog` reads each family's real tags from its ollama.com tags page (one candidate per model, aliases skipped, SIZE and ARCH filled in); `-Discover` scans the newest 60 families and no longer needs `:latest`; `-Recommend` and `-SyncModels` report pending `# REVIEW:` suggestions |
+| 1.2.0 (2026-11-28) | Open WebUI 0.13.5 is excluded, because it crashes at startup on Windows (`dir='/tmp'`); `-RefreshCatalog` reads each family's real tags from its ollama.com tags page (one candidate per model, aliases skipped, SIZE and ARCH filled in); `-Discover` scans the newest 60 families and no longer needs `:latest`; `-Recommend` and `-SyncModels` report pending `# REVIEW:` suggestions |
 | 1.1.0 (2026-10-19) | `-SyncModels` resumes a cut-off pull by itself while Ollama's saved progress grows; it stops after 3 attempts in a row with none, or after 10 when progress can't be read |
 | 1.0.3 (2026-10-19) | Windows 11 ARM64: Open WebUI runs in an x64 Python under emulation, because no Open WebUI release resolves on `win_arm64` any more; an existing native-ARM64 venv is rebuilt on install or `-Update` |
 | 1.0.2 (2026-10-08) | `-SyncModels` says why each pull failed (live tag: download cut off; missing tag; registry unreachable) instead of always suggesting the tag |
