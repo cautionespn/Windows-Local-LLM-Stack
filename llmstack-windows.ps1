@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.2.0
+llmstack-windows.ps1  v1.3.0
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -48,7 +48,8 @@ param(
   [switch]$NoModel,
   [string]$OllamaVersion = '',
   [switch]$Yes,
-  [switch]$Discover
+  [switch]$Discover,
+  [switch]$AcceptNew
 )
 
 # Parameters, captured once. Functions read $Script:Opt, never the
@@ -77,6 +78,7 @@ $Script:Opt = @{
   OllamaVersion = $OllamaVersion
   Yes = $Yes
   Discover = $Discover
+  AcceptNew = $AcceptNew
 }
 # A port is "given" when it was bound, not when it is non-zero: before
 # 1.0.1, -SearxngPort 0 was silently read as "not given".
@@ -87,7 +89,7 @@ if ($PSBoundParameters.ContainsKey('WebUIPort')) { $Script:Opt.WebUIPort = $WebU
 # Constants
 # ---------------------------------------------------------------------------
 $Script:ScriptName = 'llmstack-windows.ps1'
-$Script:ScriptVersion = '1.2.0'
+$Script:ScriptVersion = '1.3.0'
 $Script:CatalogDate = '2026-09-30'
 # Shared with the macOS and Ubuntu repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -137,7 +139,12 @@ $Script:ProbeSizes = @('1.5b','3b','4b','7b','8b','9b','11b','12b','14b','22b','
 $Script:LibraryBase = 'https://ollama.com/library'
 # -Discover scans this many of the newest library families.
 $Script:DiscoverNewest = 60
-$Script:ReviewHeader = "# --- Suggested by -RefreshCatalog: set every REVIEW field, then delete '# REVIEW: ' ---"
+# A suggestion's MIN_RAM: the smallest machine class whose memory the model
+# fits within MinRamFitPct percent of. This reproduces every built-in row
+# (2.2->4, 3.4->8, 6.6/7.6->16, 15/16->24, 18/23->32); a test checks it.
+$Script:MinRamFitPct = 72
+$Script:MinRamClasses = @(4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512)
+$Script:ReviewHeader = "# --- Suggested by -RefreshCatalog: delete '# REVIEW: ' to adopt a row, or run -RefreshCatalogApply -AcceptNew ---"
 
 $Script:OllamaService = 'llmstack-ollama'
 $Script:WebUIService = 'llmstack-openwebui'
@@ -713,30 +720,93 @@ function Select-LlmModelTags([string[]]$Tags) {
   return @($list | Sort-Object @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })
 }
 
-# Vet a family's candidate tags (best first). Skips tags already in the
-# catalogue or already suggested, tags the registry doesn't serve, and
-# aliases: a manifest ID equal to that of a catalogue tag or pending
-# suggestion of this family, or of a candidate already kept. Pending
-# suggestions seed the IDs too: otherwise, once qwen3.6:35b-a3b waits as a
-# suggestion, its alias qwen3.6:35b would be suggested on the next refresh
-# (independent review, 2026-11-28). Returns Tag/Size/Arch objects.
-function Find-LlmCandidates([string]$Family, [string[]]$Tags) {
+# True if the catalogue holds a "# REVIEW:" line for $Tag, in either form
+# (all-REVIEW from 1.1.0 and earlier, or filled from 1.3.0).
+function Test-LlmSuggested([string]$Tag, [string[]]$Lines) {
+  foreach ($l in $Lines) {
+    if ($l.StartsWith('# REVIEW: ')) { $f = $l.Split('|'); if ($f.Count -gt 1 -and $f[1].Trim() -eq $Tag) { return $true } }
+  }
+  return $false
+}
+
+# MIN_RAM for a SIZE (see MinRamFitPct), or REVIEW.
+function Get-LlmMinRam([string]$Size) {
+  if ($Size -notmatch '^\d+(\.\d+)?$') { return 'REVIEW' }
+  $s = [double]::Parse($Size, [Globalization.CultureInfo]::InvariantCulture)
+  foreach ($c in $Script:MinRamClasses) { if ($s -le $c * $Script:MinRamFitPct / 100) { return [string]$c } }
+  return 'REVIEW'
+}
+
+# Capability badges on a family's page (vision tools thinking audio
+# embedding); empty when the page can't be read.
+function Get-LlmFamilyCaps([string]$Family) {
+  $html = Get-LlmWebPage "$($Script:LibraryBase)/$Family"
+  $caps = @()
+  foreach ($m in [regex]::Matches($html, 'bg-indigo-50[^"]*">([a-z]+)</span>')) {
+    $v = $m.Groups[1].Value
+    if ($caps -notcontains $v) { $caps += $v }
+  }
+  return $caps
+}
+
+# The "arch" a tag's page shows (qwen35moe, gemma4...), or ''.
+function Get-LlmTagPageArch([string]$Tag) {
+  $html = Get-LlmWebPage "$($Script:LibraryBase)/$Tag"
+  $m = [regex]::Match($html, '<span class="hidden sm:block">arch</span><span[^>]*>([^<]+)')
+  if ($m.Success) { return $m.Groups[1].Value }
+  return ''
+}
+
+# Vet a family's candidate tags (best first) and return a full row per
+# role: Src (C: a catalogue family, D: found by -Discover), MinRam, Tag,
+# Size, Arch, Role, Notes. Skips tags already in the catalogue or already
+# suggested, tags the registry doesn't serve, and aliases: a manifest ID
+# equal to that of a catalogue tag or pending suggestion of this family,
+# or of a candidate already kept. Pending suggestions seed the IDs: once
+# qwen3.6:35b-a3b waits as a suggestion, its alias qwen3.6:35b would
+# otherwise be suggested on the next refresh (independent review,
+# 2026-11-28). With -AcceptNew, pending suggestions of a catalogue family
+# are vetted again (so they can be accepted) instead of skipped.
+function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = @(), [string]$Src = 'C') {
+  $revet = ($Src -eq 'C' -and [bool]$Script:Opt.AcceptNew)
   $catTags = @(Get-LlmCatalogTags | Where-Object { $_.StartsWith("${Family}:") })
-  $current = (Get-LlmCatalogLines) -join "`n"
-  $revTags = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW: REVIEW\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  $lines = @(Get-LlmCatalogLines)
+  $revTags = @()
+  if (-not $revet) {
+    $revTags = @($lines | Where-Object { $_ -match '^# REVIEW: [^|]*\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  }
   $ids = @()
   foreach ($ct in @($catTags + $revTags)) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
+  $capsList = 'no capabilities listed'; if ($Caps.Count -gt 0) { $capsList = $Caps -join ', ' }
+  $today = Get-Date -Format 'yyyy-MM-dd'
   $found = @()
   foreach ($t in $Tags) {
     if (-not $t) { continue }
     $tag = "${Family}:$t"
     if ($catTags -contains $tag) { continue }
-    if ($current.Contains("# REVIEW: REVIEW|$tag|")) { continue }
+    if (-not $revet -and (Test-LlmSuggested $tag $lines)) { continue }
     $m = Get-LlmManifest $tag
     if ($m.Code -ne '200') { continue }
     if ($m.Id -and $ids -contains $m.Id) { continue }
     if ($m.Id) { $ids += $m.Id }
-    $found += [pscustomobject]@{ Tag = $tag; Size = (ConvertTo-LlmSizeGb $m.Bytes); Arch = (Get-LlmTagArch $t) }
+    $size = ConvertTo-LlmSizeGb $m.Bytes
+    $min = Get-LlmMinRam $size
+    $arch = Get-LlmTagArch $t; $archNote = 'from tag'
+    if ($arch -ne 'moe') {
+      $pageArch = Get-LlmTagPageArch $tag
+      $arch = 'dense'; $archNote = 'unknown'
+      if ($pageArch) { $archNote = $pageArch; if ($pageArch -match 'moe') { $arch = 'moe' } }
+    }
+    if ($tag -match 'coder|codestral|devstral') { $roles = @('coding') }
+    else {
+      $roles = @('daily')
+      if ($Caps -contains 'vision') { $roles += 'vision' }
+      if ($Caps -contains 'thinking') { $roles += 'reasoning' }
+    }
+    $notes = "Auto-added $today by -RefreshCatalog (arch $archNote; $capsList). Edit freely."
+    foreach ($role in $roles) {
+      $found += [pscustomobject]@{ Src = $Src; MinRam = $min; Tag = $tag; Size = $size; Arch = $arch; Role = $role; Notes = $notes }
+    }
   }
   return $found
 }
@@ -759,8 +829,9 @@ function Get-LlmNewestFamilies {
   return $names
 }
 
-# Every candidate: the catalogue's families, and with -DoDiscover the newest
-# library families. One progress line per family.
+# Every candidate row: the catalogue's families, and with -DoDiscover the
+# newest library families. A family with the embedding capability yields
+# nothing. One progress line per family.
 function Find-LlmAllCandidates([switch]$DoDiscover) {
   $all = @()
   $fams = @(Get-LlmCatalogFamilies)
@@ -768,16 +839,20 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
   $i = 0
   foreach ($fam in $fams) {
     $i++
+    $caps = @(Get-LlmFamilyCaps $fam)
+    if ($caps -contains 'embedding') { Write-LlmLine ('  [{0}/{1}] {2}: embedding models, skipped' -f $i, $fams.Count, $fam); continue }
     $raw = @(Get-LlmPageTags $fam)
     if ($raw.Count -eq 0) {
       $probe = @(); foreach ($b in $Script:ProbeSizes) { $probe += $b; $probe += "$b-instruct" }
-      $c = @(Find-LlmCandidates $fam $probe)
-      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s). Tags page unavailable for {2}; probed common sizes instead.' -f $i, $fams.Count, $fam, $c.Count)
+      $c = @(Find-LlmCandidates $fam $probe $caps 'C')
+      $k = @($c | ForEach-Object { $_.Tag } | Select-Object -Unique).Count
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s). Tags page unavailable for {2}; probed common sizes instead.' -f $i, $fams.Count, $fam, $k)
     } else {
       # A page that loads but lists only latest or builds simply has nothing new.
       $tags = @(Select-LlmModelTags $raw)
-      $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
-      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $fams.Count, $fam, $c.Count)
+      $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags $caps 'C') }
+      $k = @($c | ForEach-Object { $_.Tag } | Select-Object -Unique).Count
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $fams.Count, $fam, $k)
     }
     $all += $c
   }
@@ -793,31 +868,39 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
     $i++
     $raw = @(Get-LlmPageTags $fam)
     if ($raw.Count -eq 0) { Write-LlmLine ('  [{0}/{1}] {2}: tags page unavailable' -f $i, $new.Count, $fam); continue }
+    $caps = @(Get-LlmFamilyCaps $fam)
+    if ($caps -contains 'embedding') { Write-LlmLine ('  [{0}/{1}] {2}: embedding models, skipped' -f $i, $new.Count, $fam); continue }
     $tags = @(Select-LlmModelTags $raw)
-    $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
-    Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $new.Count, $fam, $c.Count)
+    $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags $caps 'D') }
+    $k = @($c | ForEach-Object { $_.Tag } | Select-Object -Unique).Count
+    Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $new.Count, $fam, $k)
     $all += $c
   }
   return $all
 }
 
-# Pending suggestions: -Recommend and -SyncModels print how many "# REVIEW:"
-# lines wait in the catalogue and which would fit the budget. Before 1.2.0 a
-# confirmed apply added them and nothing ever said so (deepthought, LLM-016).
+# Pending suggestions: -Recommend and -SyncModels print how many tags wait
+# as "# REVIEW:" lines and which would fit this machine. Before 1.2.0 a
+# confirmed apply added them and nothing ever said so (deepthought,
+# LLM-016).
 function Write-LlmPendingSuggestions($Sys) {
   $rev = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })
   if ($rev.Count -eq 0) { return }
-  $fits = @()
+  $tags = @(); $fits = @()
   foreach ($l in $rev) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
     if ($f.Count -lt 3) { continue }
-    $s = $f[2].Trim()
-    if ($s -match '^\d+(\.\d+)?$' -and [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture) -le $Sys.BudgetGB) { $fits += "$($f[1].Trim()) ($s GB)" }
+    $t = $f[1].Trim()
+    if (-not $t -or $tags -contains $t) { continue }
+    $tags += $t
+    $s = $f[2].Trim(); $m = $f[0].Trim()
+    $ramOk = ($m -notmatch '^\d+$') -or ([double]$m -le $Sys.RamGB)
+    if ($s -match '^\d+(\.\d+)?$' -and [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture) -le $Sys.BudgetGB -and $ramOk) { $fits += "$t ($s GB)" }
   }
   Write-LlmLine ''
-  Write-LlmLine "$($rev.Count) suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed."
+  Write-LlmLine "$($tags.Count) suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed."
   if ($fits.Count -gt 0) { Write-LlmLine "  Would fit this machine: $($fits -join ', ')" }
-  Write-LlmLine "  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading `"# REVIEW: `" in $($Script:CatalogPath)."
+  Write-LlmLine "  To adopt them: run .\$($Script:ScriptName) -RefreshCatalogApply -AcceptNew, or delete the leading `"# REVIEW: `" from a row in $($Script:CatalogPath)."
 }
 
 # Part B/C core: write models.catalog.proposed beside the live file. Walks
@@ -847,21 +930,44 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
       default { $out.Add((Format-LlmCatalogRow $r $r.Verified)) }
     }
   }
-  # Candidates are vetted (live, new, not an alias) as they are collected.
+  # Candidates are vetted (live, new, not an alias) as they are collected,
+  # with every field filled in. Without -AcceptNew each row is a
+  # "# REVIEW:" comment. With it, rows from the catalogue's own families go
+  # live (and any pending "# REVIEW:" line for an accepted tag is removed);
+  # -Discover finds and rows with an unknown SIZE stay comments.
+  $accepted = @(); $acceptedRows = @()
   foreach ($c in @(Find-LlmAllCandidates -DoDiscover:$DoDiscover)) {
     if ($null -eq $c) { continue }
-    if (-not $out.Contains($Script:ReviewHeader)) { $out.Add($Script:ReviewHeader) }
-    $out.Add("# REVIEW: REVIEW|$($c.Tag)|$($c.Size)|$($c.Arch)|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.")
+    $row = '{0}|{1}|{2}|{3}|{4}|yes|{5}' -f $c.MinRam, $c.Tag, $c.Size, $c.Arch, $c.Role, $c.Notes
+    if ([bool]$Script:Opt.AcceptNew -and $c.Src -eq 'C' -and $c.MinRam -ne 'REVIEW' -and $c.Size -ne 'REVIEW') {
+      if ($accepted -notcontains $c.Tag) { $accepted += $c.Tag }
+      $acceptedRows += $row
+      continue
+    }
+    $hasHeader = $false; foreach ($o in $out) { if ($o.StartsWith('# --- Suggested by -RefreshCatalog') -or $o.StartsWith('# --- Suggested by --refresh-catalog')) { $hasHeader = $true } }
+    if (-not $hasHeader) { $out.Add($Script:ReviewHeader) }
+    $out.Add("# REVIEW: $row")
     $added++
+  }
+  if ($accepted.Count -gt 0) {
+    $kept = New-Object Collections.Generic.List[string]
+    foreach ($o in $out) {
+      if ($o.StartsWith('# REVIEW: ')) { $f = $o.Split('|'); if ($f.Count -gt 1 -and $accepted -contains $f[1].Trim()) { continue } }
+      $kept.Add($o)
+    }
+    $out = $kept
+    $out.Add("# --- Added by -AcceptNew on $(Get-Date -Format 'yyyy-MM-dd'): generated rows, edit freely ---")
+    foreach ($r in $acceptedRows) { $out.Add($r) }
   }
   Save-LlmCatalogText $proposed (($out -join "`n") + "`n")
   $Script:ProposalBuilt = $true
   Write-LlmLine ''
   Write-LlmOk "Wrote proposal: $proposed"
-  Write-LlmLine "Summary: $live live, $dead dead, $added new suggestion(s) added as `"# REVIEW:`" comments."
+  Write-LlmLine "Summary: $live live, $dead dead, $added new suggestion(s) added as `"# REVIEW:`" comments, $($acceptedRows.Count) new live row(s)."
   Write-LlmLine ''
-  Write-LlmLine 'Suggestions never become live rows on their own: set every REVIEW'
-  Write-LlmLine 'field and delete the leading "# REVIEW: " to adopt one.'
+  Write-LlmLine 'Suggestions arrive with every field filled in but stay comments: delete'
+  Write-LlmLine 'the leading "# REVIEW: " to adopt a row, or use -AcceptNew to add the'
+  Write-LlmLine 'new models of your own families as live rows.'
   Write-LlmLine ''
   Write-LlmLine 'Compare against the live file:'
   Write-LlmLine "  Compare-Object (Get-Content '$($Script:CatalogPath)') (Get-Content '$proposed')"
@@ -1316,6 +1422,10 @@ MODES
                     suggested as "# REVIEW:" comments, which -Recommend and
                     -SyncModels list. Never touches the live catalogue. Add
                     -Discover to also scan the $($Script:DiscoverNewest) newest library families.
+                    Every field of a suggestion is filled in (MIN_RAM from
+                    its size, ARCH, ROLE from its capabilities, NOTES). Add
+                    -AcceptNew to add the new models of your own families
+                    as live rows instead.
     -RefreshCatalogApply
                     As -RefreshCatalog, then replace the live catalogue after
                     a backup and confirmation, setting Last-Updated.
@@ -1334,6 +1444,10 @@ OPTIONS
     -Yes            Answer the install's own go-ahead question with yes.
                     Never answers removal, uninstall or Docker Desktop
                     questions.
+    -AcceptNew      With the refresh modes: new models from the families
+                    already in your catalogue become live rows, so they can
+                    be picked; -Discover finds stay suggestions. The apply
+                    still shows the diff and asks first.
     -Discover       With the refresh modes: also scan the $($Script:DiscoverNewest) newest
                     library families (can take a few minutes; progress shown).
 MODEL SELECTION
@@ -2575,6 +2689,7 @@ function Invoke-LlmMain {
   if ($Script:Opt.OllamaVersion -and $Script:Opt.OllamaVersion -notmatch '^\d+\.\d+\.\d+(-rc\d+)?$') { Stop-LlmStack "-OllamaVersion must look like 0.35.0, not '$($Script:Opt.OllamaVersion)'" }
   if ($Script:Opt.Model -and $Script:Opt.Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?$') { Stop-LlmStack "-Model must be an Ollama tag such as qwen3.5:4b, not '$($Script:Opt.Model)'" }
   if ($Script:Opt.SearxngUrl -and $Script:Opt.NoWebSearch) { Stop-LlmStack 'Choose -SearxngUrl or -NoWebSearch, not both.' }
+  if ($Script:Opt.AcceptNew -and $mode -ne 'RefreshCatalog' -and $mode -ne 'RefreshCatalogApply') { Stop-LlmStack '-AcceptNew works only with -RefreshCatalog or -RefreshCatalogApply.' }
   # Every mode, so a bad port is never silently ignored.
   foreach ($k in @('WebUIPort', 'SearxngPort')) { if ($null -ne $Script:Opt[$k]) { Test-LlmPort $Script:Opt[$k] "-$k" } }
   # TLS 1.2 for Invoke-RestMethod on Windows PowerShell 5.1.

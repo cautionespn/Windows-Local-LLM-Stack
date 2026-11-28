@@ -789,13 +789,13 @@ Describe 'Catalogue refresh and validation' {
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
     $p[[array]::IndexOf($p, '# --- Daily ---') + 1] | Should -Be '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept'
     $p[[array]::IndexOf($p, '# --- Coding ---') + 1] | Should -Match '^# DEAD \(404.*qwen3\.6:14b'
-    ($p -match '^# REVIEW: REVIEW\|qwen3\.6:27b\|').Count | Should -Be 1
+    ($p -match '^# REVIEW: [^|]*\|qwen3\.6:27b\|').Count | Should -Be 1
     ($p -match '^REVIEW\|').Count | Should -Be 0
     $p | Should -Contain '# Last-Updated: 2026-01-01'
     Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
     [void](Get-Out { New-LlmCatalogProposal })
     $p2 = @(Get-Content "$($Script:CatalogPath).proposed")
-    ($p2 -match '^# REVIEW: REVIEW\|qwen3\.6:27b\|').Count | Should -Be 1
+    ($p2 -match '^# REVIEW: [^|]*\|qwen3\.6:27b\|').Count | Should -Be 1
     ($p2 -match '^# --- Suggested by -RefreshCatalog').Count | Should -Be 1
   }
   It 'stamps Last-Updated only on a confirmed apply' {
@@ -848,9 +848,9 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $Script:Sizes['qwen3.6:27b'] = 17769076933; $Script:Sizes['qwen3.6:122b'] = 81000000000
     $out = Get-Out { New-LlmCatalogProposal }
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
-    $p | Should -Contain '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.'
-    @($p -like '# REVIEW: REVIEW|qwen3.6:122b|81.0|REVIEW|*').Count | Should -Be 1
-    @($p -like '# REVIEW: REVIEW|granite4.2:30b|1.1|REVIEW|*').Count | Should -Be 1
+    $p | Should -Contain "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $(Get-Date -Format 'yyyy-MM-dd') by -RefreshCatalog (arch unknown; no capabilities listed). Edit freely."
+    @($p -like '# REVIEW: 128|qwen3.6:122b|81.0|dense|daily|*').Count | Should -Be 1
+    @($p -like '# REVIEW: 4|granite4.2:30b|1.1|dense|daily|*').Count | Should -Be 1
     @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
     @($p -match 'qwen3\.6:(latest|27b-q4_K_M|35b-a3b-bf16)|mtp|mlx').Count | Should -Be 0
     @($p -match 'granite4\.2:8b').Count | Should -Be 1
@@ -866,7 +866,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $Script:Sizes['qwen3.6:125b-a6b-q4_K_M'] = 120058268427
     [void](Get-Out { New-LlmCatalogProposal })
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
-    @($p -like '# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|*').Count | Should -Be 1
+    @($p -like '# REVIEW: 192|qwen3.6:125b-a6b-q4_K_M|120.1|moe|daily|*').Count | Should -Be 1
     @($p -like '*qwen3.6:125b-a6b-bf16*').Count | Should -Be 0
   }
   # Independent review, 2026-11-28: an alias of a PENDING suggestion was
@@ -879,8 +879,8 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $Script:Alias['qwen3.6:35b'] = 'qwen3.6:35b-a3b'
     $out = Get-Out { New-LlmCatalogProposal }
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
-    @($p -like '# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|*').Count | Should -Be 1
-    @($p -like '# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|*').Count | Should -Be 1
+    @($p -like '# REVIEW: 4|qwen3.6:35b-a3b|1.1|moe|daily|*').Count | Should -Be 1
+    @($p -like '# REVIEW: 4|qwen3.6:26b-a4b-it-qat|1.1|moe|daily|*').Count | Should -Be 1
     @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
     @($p -like '*granite4.2:8b*').Count | Should -Be 0
     $out | Should -Match 'granite4\.2: 0 new candidate\(s\)'
@@ -891,6 +891,78 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     @($p2 -like '*qwen3.6:35b|*').Count | Should -Be 0
     @($p2 -like '*qwen3.6:35b-a3b|*').Count | Should -Be 1
     $out2 | Should -Match 'qwen3\.6: 0 new candidate\(s\)'
+  }
+  # 1.3.0: every field filled in; -AcceptNew adds the catalogue's own
+  # families' new models as live rows (Chris, 2026-11-28).
+  It 'fills every field: MIN_RAM, ARCH, ROLE and NOTES (1.3.0)' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '16|qwen3.6:9b|6|dense|daily|yes|x', '24|devstral-small-2:24b|15|dense|coding|yes|x', '4|nomic-embed-text:v1|0.3|dense|light|yes|x')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('27b', '35b-a3b', '122b') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
+    $Script:Pages['https://ollama.com/library/qwen3.6'] = '<span class="inline-flex bg-indigo-50 px-2">vision</span><span class="inline-flex bg-indigo-50 px-2">tools</span><span class="inline-flex bg-indigo-50 px-2">thinking</span>'
+    $Script:Pages['https://ollama.com/library/qwen3.6:27b'] = '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35</span>'
+    $Script:Pages['https://ollama.com/library/qwen3.6:122b'] = '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35moe</span>'
+    $Script:Pages['https://ollama.com/library/devstral-small-2/tags'] = '<a href="/library/devstral-small-2:123b">'
+    $Script:Pages['https://ollama.com/library/devstral-small-2'] = '<span class="bg-indigo-50">vision</span>'
+    $Script:Pages['https://ollama.com/library/nomic-embed-text'] = '<span class="bg-indigo-50">embedding</span>'
+    $Script:Pages['https://ollama.com/library/nomic-embed-text/tags'] = '<a href="/library/nomic-embed-text:v2">'
+    $Script:Live = @('qwen3.6:9b', 'devstral-small-2:24b', 'qwen3.6:27b', 'qwen3.6:35b-a3b', 'qwen3.6:122b', 'devstral-small-2:123b', 'nomic-embed-text:v1', 'nomic-embed-text:v2')
+    $Script:Sizes['qwen3.6:27b'] = 17769076933; $Script:Sizes['qwen3.6:122b'] = 81000000000
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    $d = Get-Date -Format 'yyyy-MM-dd'
+    $n = "Auto-added $d by -RefreshCatalog (arch qwen35; vision, tools, thinking). Edit freely."
+    $p | Should -Contain "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|$n"
+    $p | Should -Contain "# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|$n"
+    $p | Should -Contain "# REVIEW: 32|qwen3.6:27b|17.8|dense|reasoning|yes|$n"
+    $p | Should -Contain "# REVIEW: 4|qwen3.6:35b-a3b|1.1|moe|daily|yes|Auto-added $d by -RefreshCatalog (arch from tag; vision, tools, thinking). Edit freely."
+    $p | Should -Contain "# REVIEW: 128|qwen3.6:122b|81.0|moe|daily|yes|Auto-added $d by -RefreshCatalog (arch qwen35moe; vision, tools, thinking). Edit freely."
+    $p | Should -Contain "# REVIEW: 4|devstral-small-2:123b|1.1|dense|coding|yes|Auto-added $d by -RefreshCatalog (arch unknown; vision). Edit freely."
+    @($p -like '*devstral-small-2:123b*').Count | Should -Be 1
+    @($p -like '*nomic-embed-text:v2*').Count | Should -Be 0
+    $out | Should -Match 'nomic-embed-text: embedding models, skipped'
+    @($p -match '^\d+\|qwen3\.6:(27b|35b-a3b|122b)\|').Count | Should -Be 0
+  }
+  It '-AcceptNew adds own-family models live, keeps discover finds and unsized rows as comments, and the new model is picked (1.3.0)' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '16|qwen3.6:9b|6.6|dense|daily|yes|x', '# REVIEW: REVIEW|qwen3.6:27b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form', '# REVIEW: REVIEW|qwen3.6:gone|REVIEW|REVIEW|REVIEW|yes|no longer published')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = "<a href=`"/library/qwen3.6:27b`">`n<a href=`"/library/qwen3.6:70b`">"
+    $Script:Pages['https://ollama.com/library/qwen3.6'] = '<span class="bg-indigo-50">thinking</span>'
+    $Script:Pages['https://ollama.com/library?sort=newest'] = "<a href=`"/library/flashy-next`">`n<a href=`"/library/embedfam`">"
+    $Script:Pages['https://ollama.com/library/flashy-next/tags'] = '<a href="/library/flashy-next:125b-a6b-q4_K_M">'
+    $Script:Pages['https://ollama.com/library/embedfam/tags'] = '<a href="/library/embedfam:1b">'
+    $Script:Pages['https://ollama.com/library/embedfam'] = '<span class="bg-indigo-50">embedding</span>'
+    $Script:Live = @('qwen3.6:9b', 'qwen3.6:27b', 'qwen3.6:70b', 'flashy-next:125b-a6b-q4_K_M', 'embedfam:1b')
+    $Script:Sizes['qwen3.6:27b'] = 17769076933; $Script:Sizes['flashy-next:125b-a6b-q4_K_M'] = 120058268427; $Script:Sizes['qwen3.6:70b'] = -1
+    $Script:Opt.AcceptNew = $true
+    $out = Get-Out { New-LlmCatalogProposal -DoDiscover }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    $d = Get-Date -Format 'yyyy-MM-dd'
+    $p | Should -Contain "# --- Added by -AcceptNew on ${d}: generated rows, edit freely ---"
+    $p | Should -Contain "32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $d by -RefreshCatalog (arch unknown; thinking). Edit freely."
+    $p | Should -Contain "32|qwen3.6:27b|17.8|dense|reasoning|yes|Auto-added $d by -RefreshCatalog (arch unknown; thinking). Edit freely."
+    @($p -match '^# REVIEW: [^|]*\|qwen3\.6:27b\|').Count | Should -Be 0
+    @($p -like '# REVIEW: REVIEW|qwen3.6:gone|*').Count | Should -Be 1
+    @($p -like '# REVIEW: REVIEW|qwen3.6:70b|REVIEW|*').Count | Should -Be 1
+    @($p -match '^\d+\|qwen3\.6:70b\|').Count | Should -Be 0
+    @($p -like '# REVIEW: 192|flashy-next:125b-a6b-q4_K_M|*').Count | Should -Be 1
+    @($p -match '^\d+\|flashy-next').Count | Should -Be 0
+    @($p -like '*embedfam*').Count | Should -Be 0
+    $out | Should -Match 'embedfam: embedding models, skipped'
+    Set-Answers @('y')
+    $Script:ProposalBuilt = $false
+    [void](Get-Out { Invoke-LlmCatalogApply -DoDiscover })
+    @(Get-Content $Script:CatalogPath | Where-Object { $_ -like '32|qwen3.6:27b|17.8|dense|daily|*' }).Count | Should -Be 1
+    $Script:Opt.AcceptNew = $false
+    Set-Hw -RamGB 64 -Smi @('NVIDIA GeForce RTX 4090, 24564') -Ctl @((New-Ctl 'NVIDIA GeForce RTX 4090' '10DE'))
+    $rec = Get-Out { Show-LlmRecommendations }
+    $rec | Should -Match 'daily: +qwen3\.6:27b'
+    $rec | Should -Match 'reasoning: +qwen3\.6:27b'
+  }
+  It 'MIN_RAM rule reproduces every built-in row; -AcceptNew needs a refresh mode (1.3.0)' {
+    [void](Get-Out { Show-LlmRecommendations })
+    foreach ($r in (Get-LlmCatalogRows)) { Get-LlmMinRam ([string]$r.Size) | Should -Be ([string]$r.MinRam) -Because "$($r.Tag) is $($r.Size) GB" }
+    Get-LlmMinRam 'REVIEW' | Should -Be 'REVIEW'
+    Get-LlmMinRam '400' | Should -Be 'REVIEW'
+    $Script:Opt.Recommend = $true; $Script:Opt.AcceptNew = $true
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*-AcceptNew works only with -RefreshCatalog*'
   }
   It '-Discover reads the newest families, needs no :latest, and stops at DiscoverNewest' {
     Set-Catalog @('# Last-Updated: 2026-01-01', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept')
@@ -906,7 +978,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -match 'flashy-next' }).Count | Should -Be 0
     $out = Get-Out { New-LlmCatalogProposal -DoDiscover }
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
-    @($p -like '# REVIEW: REVIEW|flashy-next:125b-a6b-q4_K_M|120.1|moe|*').Count | Should -Be 1
+    @($p -like '# REVIEW: 192|flashy-next:125b-a6b-q4_K_M|120.1|moe|daily|*').Count | Should -Be 1
     $out | Should -Match 'scanning the 60 newest library families'
     $out | Should -Match 'nopage: tags page unavailable'
     @($p -match 'fam70').Count | Should -Be 0
@@ -930,7 +1002,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $out = Get-Out { Show-LlmRecommendations }
     $out | Should -Match '(?m)^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
     $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)\s*$'
-    $out | Should -Match 'delete the leading "# REVIEW: " in .*models\.catalog\.'
+    $out | Should -Match 'To adopt them: run \.\\llmstack-windows\.ps1 -RefreshCatalogApply -AcceptNew, or delete the leading "# REVIEW: " from a row in .*models\.catalog\.'
     Set-Hw -RamGB 8
     $small = Get-Out { Show-LlmRecommendations }
     $small | Should -Match '4 suggested model'
