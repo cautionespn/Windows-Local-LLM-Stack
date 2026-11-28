@@ -869,6 +869,29 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     @($p -like '# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|*').Count | Should -Be 1
     @($p -like '*qwen3.6:125b-a6b-bf16*').Count | Should -Be 0
   }
+  # Independent review, 2026-11-28: an alias of a PENDING suggestion was
+  # suggested again on the next refresh. A latest-only page is not unavailable.
+  It 'skips aliases of kept and pending suggestions on later runs; a latest-only page has nothing new' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '4|granite4.2:3b|2.2|dense|light|yes|light', '16|qwen3.6:9b|6|dense|daily|yes|x')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('35b', '35b-a3b', '26b-a4b-it-qat', 'latest') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
+    $Script:Pages['https://ollama.com/library/granite4.2/tags'] = '<a href="/library/granite4.2:latest">'
+    $Script:Live = @('granite4.2:3b', 'granite4.2:8b', 'qwen3.6:9b', 'qwen3.6:35b', 'qwen3.6:35b-a3b', 'qwen3.6:26b-a4b-it-qat')
+    $Script:Alias['qwen3.6:35b'] = 'qwen3.6:35b-a3b'
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -like '# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|*').Count | Should -Be 1
+    @($p -like '# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|*').Count | Should -Be 1
+    @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
+    @($p -like '*granite4.2:8b*').Count | Should -Be 0
+    $out | Should -Match 'granite4\.2: 0 new candidate\(s\)'
+    $out | Should -Not -Match 'Tags page unavailable for granite4\.2'
+    Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
+    $out2 = Get-Out { New-LlmCatalogProposal }
+    $p2 = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p2 -like '*qwen3.6:35b|*').Count | Should -Be 0
+    @($p2 -like '*qwen3.6:35b-a3b|*').Count | Should -Be 1
+    $out2 | Should -Match 'qwen3\.6: 0 new candidate\(s\)'
+  }
   It '-Discover reads the newest families, needs no :latest, and stops at DiscoverNewest' {
     Set-Catalog @('# Last-Updated: 2026-01-01', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept')
     $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = '<a href="/library/qwen3.6:35b-a3b">'
@@ -903,14 +926,14 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
   It '-Recommend reports pending suggestions and lists only those within the budget' {
     [void](Get-Out { Show-LlmRecommendations })
     Get-Out { Show-LlmRecommendations } | Should -Not -Match 'await review'
-    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x`n# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x`n")
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x`n# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x`n")
     $out = Get-Out { Show-LlmRecommendations }
-    $out | Should -Match '(?m)^3 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
-    $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)\s*$'
+    $out | Should -Match '(?m)^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
+    $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)\s*$'
     $out | Should -Match 'delete the leading "# REVIEW: " in .*models\.catalog\.'
     Set-Hw -RamGB 8
     $small = Get-Out { Show-LlmRecommendations }
-    $small | Should -Match '3 suggested model'
+    $small | Should -Match '4 suggested model'
     $small | Should -Not -Match 'Would fit this machine'
   }
   It '-SyncModels reports pending suggestions, also when nothing fits' {

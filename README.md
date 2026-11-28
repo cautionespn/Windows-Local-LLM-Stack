@@ -152,7 +152,7 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-NoModel` | Install the services without downloading a model. |
 | `-OllamaVersion X.Y.Z` | Install this Ollama release instead of the latest. |
 | `-Yes` | Answer the install's own "go ahead?" question. It never answers removal, uninstall or Docker Desktop questions. |
-| `-Discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (about 1-2 minutes, progress shown). |
+| `-Discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (can take a few minutes; progress shown). |
 
 Settings are stored in `C:\ProgramData\llmstack\config.json`. A later run reads them, and parameters override them. Ports must be 1–65535 and are checked as soon as the script starts, in every mode.
 

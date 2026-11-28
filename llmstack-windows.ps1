@@ -715,13 +715,17 @@ function Select-LlmModelTags([string[]]$Tags) {
 
 # Vet a family's candidate tags (best first). Skips tags already in the
 # catalogue or already suggested, tags the registry doesn't serve, and
-# aliases: a manifest ID equal to that of a catalogue tag of this family or
-# of a candidate already kept. Returns Tag/Size/Arch objects.
+# aliases: a manifest ID equal to that of a catalogue tag or pending
+# suggestion of this family, or of a candidate already kept. Pending
+# suggestions seed the IDs too: otherwise, once qwen3.6:35b-a3b waits as a
+# suggestion, its alias qwen3.6:35b would be suggested on the next refresh
+# (independent review, 2026-11-28). Returns Tag/Size/Arch objects.
 function Find-LlmCandidates([string]$Family, [string[]]$Tags) {
   $catTags = @(Get-LlmCatalogTags | Where-Object { $_.StartsWith("${Family}:") })
   $current = (Get-LlmCatalogLines) -join "`n"
+  $revTags = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW: REVIEW\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
   $ids = @()
-  foreach ($ct in $catTags) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
+  foreach ($ct in @($catTags + $revTags)) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
   $found = @()
   foreach ($t in $Tags) {
     if (-not $t) { continue }
@@ -764,15 +768,16 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
   $i = 0
   foreach ($fam in $fams) {
     $i++
-    $tags = @(Select-LlmModelTags (Get-LlmPageTags $fam))
-    if ($tags.Count -gt 0) {
-      $c = @(Find-LlmCandidates $fam $tags)
-      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $fams.Count, $fam, $c.Count)
-    } else {
-      Write-LlmLine ('  [{0}/{1}] {2}: Tags page unavailable for {2}; probed common sizes instead.' -f $i, $fams.Count, $fam)
+    $raw = @(Get-LlmPageTags $fam)
+    if ($raw.Count -eq 0) {
       $probe = @(); foreach ($b in $Script:ProbeSizes) { $probe += $b; $probe += "$b-instruct" }
       $c = @(Find-LlmCandidates $fam $probe)
-      Write-LlmLine ('         {0} new candidate(s) from the size probes' -f $c.Count)
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s). Tags page unavailable for {2}; probed common sizes instead.' -f $i, $fams.Count, $fam, $c.Count)
+    } else {
+      # A page that loads but lists only latest or builds simply has nothing new.
+      $tags = @(Select-LlmModelTags $raw)
+      $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $fams.Count, $fam, $c.Count)
     }
     $all += $c
   }
@@ -786,9 +791,10 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
   $i = 0
   foreach ($fam in $new) {
     $i++
-    $tags = @(Select-LlmModelTags (Get-LlmPageTags $fam))
-    if ($tags.Count -eq 0) { Write-LlmLine ('  [{0}/{1}] {2}: tags page unavailable' -f $i, $new.Count, $fam); continue }
-    $c = @(Find-LlmCandidates $fam $tags)
+    $raw = @(Get-LlmPageTags $fam)
+    if ($raw.Count -eq 0) { Write-LlmLine ('  [{0}/{1}] {2}: tags page unavailable' -f $i, $new.Count, $fam); continue }
+    $tags = @(Select-LlmModelTags $raw)
+    $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
     Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $new.Count, $fam, $c.Count)
     $all += $c
   }
@@ -1329,7 +1335,7 @@ OPTIONS
                     Never answers removal, uninstall or Docker Desktop
                     questions.
     -Discover       With the refresh modes: also scan the $($Script:DiscoverNewest) newest
-                    library families (about 1-2 minutes, progress shown).
+                    library families (can take a few minutes; progress shown).
 MODEL SELECTION
     Within each role, the largest catalogue entry passing three gates wins:
       1. Its size fits the budget: $($Script:VramBudgetPct) percent of the largest usable

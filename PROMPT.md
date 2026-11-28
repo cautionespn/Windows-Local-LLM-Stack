@@ -37,7 +37,7 @@
 | Repository | `cautionespn/Windows-Local-LLM-Stack` (public, GPL v3) |
 | Current version | 1.2.0 (2026-11-28), tag `1.2.0` |
 | Catalogue generation | 3.4.0 |
-| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 89 Pester tests on 5.1 and 7 |
+| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 90 Pester tests on 5.1 and 7 |
 | Not verified | local SearXNG in Docker Desktop and the Docker Desktop install (hosted Windows runners cannot run Linux containers), real GPU hardware, Windows 11 x64 (no hosted runner) |
 
 ---
@@ -416,13 +416,13 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
 - A dead row is commented out **in place**: `# DEAD (404 at registry, review/remove): <row with VERIFIED=no>`.
 - An unknown row passes through unchanged.
 - **Candidates come from the tags each family actually publishes.** The registry has no tag-list endpoint (`/v2/library/<name>/tags/list` returns 404; checked on deepthought, 2026-11-28, LLM-017), so the source is the family's tags page, `https://ollama.com/library/<family>/tags` (timeout 15 s). Collect every `href="/library/<family>:<tag>"` on it.
-  - The page is HTML, so it is fail-soft. For a catalogue family whose page can't be fetched or yields no tag, fall back to probing `<family>:<size>` and `<family>:<size>-instruct` for the sizes 1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b, and print "Tags page unavailable for <family>; probed common sizes instead."
-  - Print one progress line per family: `  [<i>/<n>] <family>: <k> new candidate(s)` (or `tags page unavailable`).
+  - The page is HTML, so it is fail-soft. For a catalogue family whose page can't be fetched or lists no tag at all, fall back to probing `<family>:<size>` and `<family>:<size>-instruct` for the sizes 1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b. A page that loads but whose tags are all removed by the filter below (only `latest`, say) simply has nothing new: no fallback.
+  - Print one progress line per family: `  [<i>/<n>] <family>: <k> new candidate(s)`. After a fallback the line continues `. Tags page unavailable for <family>; probed common sizes instead.`; a discovered family whose page can't be read prints `  [<i>/<n>] <family>: tags page unavailable`.
 - **One candidate per model, not one per build.** From a page's tags:
   1. Drop `latest`.
   2. Drop every tag with a build token. Split the tag on `-`; a build token matches, case-insensitively, `q[0-9].*`, `fp16`, `bf16`, `nvfp4`, `mxfp8`, `mlx.*`, `mtp.*` or `dflash.*`. So `27b-coding-mtp-q4_K_M`, `35b-a3b-mlx-bf16` and `125b-mlx` are dropped, and `26b-a4b-it-qat` and `35b-a3b-coding` are kept.
   3. If nothing survives step 2, keep instead the tags whose only build token is a final `q4_K_M` (`qwen3.8-flash-next` publishes only builds such as `125b-a6b-q4_K_M`, 2026-11-28).
-  4. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name.
+  4. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
 - **`--discover`** also reads `https://ollama.com/library?sort=newest` (timeout 15 s) and takes the first `DISCOVER_NEWEST=60` distinct family names (`$Script:DiscoverNewest` on Windows) not already in the catalogue. Each is handled exactly like a catalogue family, except that a family whose tags page fails yields nothing (no size fallback: it would cost about 30 probes per family). A family does **not** need a `:latest` tag; requiring one hid `qwen3.8-flash-next` (LLM-016). The scrape is fragile HTML, so it is wholly optional and fail-soft: if the index can't be fetched, say "Could not fetch the library index; skipping discovery." and carry on.
 - Each candidate is appended **only as a comment**, with SIZE and ARCH filled in where they can be measured: `# REVIEW: REVIEW|<tag>|<size>|<arch>|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.`
   - `<size>` is the sum of the `size` fields of the manifest's config and layers, in GB (10^9 bytes), rounded **up** to one decimal place (22,621,314,381 bytes → `22.7`). If it can't be read, `REVIEW`.
@@ -452,7 +452,7 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
 **`--update`** runs `--check-models` after updating.
 <!-- /SHARED:registry -->
 
-Registry probes use `curl.exe -s -o NUL -w "%{http_code}"`. Manifest IDs come from `Get-FileHash -Algorithm SHA256` of the downloaded manifest. Tags pages, the `library?sort=newest` index and manifest bodies are downloaded with `curl.exe -s --max-time 15 -o <temp file>`; manifest sizes are summed as `[long]` and formatted with `InvariantCulture`.
+Registry probes use `curl.exe -s -o NUL -w "%{http_code}"`. Manifest IDs come from `Get-FileHash -Algorithm SHA256` of the downloaded manifest. Tags pages and the `library?sort=newest` index are read from the output of `curl.exe -s -f --max-time 15` (`Get-LlmWebPage`); manifest bodies are downloaded with `curl.exe -s -o <temp file> -w "%{http_code}" --max-time 15` (`Get-LlmManifest`), hashed with `Get-FileHash`, and their sizes summed as `[long]` and formatted with `InvariantCulture`.
 
 ## 10. Hardware detection and sizing (Windows)
 
@@ -728,9 +728,9 @@ Job timeouts: lint 10 min, unit 15, catalogue 5, end-to-end 75. The sync and uni
   - `LLMSTACK_RESUME_PAUSE="5`n"` is ignored (a child PowerShell prints a pause of 10).
   - A pipeline stop during the pause, run in a child PowerShell that overrides `Start-Sleep` to throw `PipelineStoppedException`, prints the interrupted message.
 
-- **1.2.0 additions:** the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
+- **1.2.0 additions:** the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, aliases of kept and pending suggestions on a second refresh, a latest-only page, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
 
-Total: 89 tests (83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
+Total: 90 tests (83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
 
 ## Appendix — Version history
 
