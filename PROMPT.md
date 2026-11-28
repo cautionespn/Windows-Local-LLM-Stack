@@ -38,7 +38,7 @@
 | Repository | `cautionespn/Windows-Local-LLM-Stack` (public, GPL v3) |
 | Current version | 1.3.0 (2026-11-28), tag `1.3.0` |
 | Catalogue generation | 3.4.0 |
-| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 91 Pester tests on 5.1 and 7 |
+| Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 94 Pester tests on 5.1 and 7 |
 | Not verified | local SearXNG in Docker Desktop and the Docker Desktop install (hosted Windows runners cannot run Linux containers), real GPU hardware, Windows 11 x64 (no hosted runner) |
 
 ---
@@ -751,7 +751,7 @@ Job timeouts: lint 10 min, unit 15, catalogue 5, end-to-end 75. The sync and uni
 
 - **1.3.0 additions:** the refresh cases of macOS 3.9.0 (filled fields, the MIN_RAM rule against the built-in rows, `-AcceptNew`), with the family and tag pages served through the `Get-LlmWebPage` mock.
 
-Total: 91 tests in 1.2.0 (83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
+Total: 94 tests (91 in 1.2.0, 83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1, 54 in 1.0.0).
 
 ## Appendix — Version history
 
