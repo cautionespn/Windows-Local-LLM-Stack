@@ -755,7 +755,7 @@ function Get-LlmFamilyCaps([string]$Family) {
 function Get-LlmTagPageArch([string]$Tag) {
   $html = Get-LlmWebPage "$($Script:LibraryBase)/$Tag"
   $m = [regex]::Match($html, '<span class="hidden sm:block">arch</span>\s*<span[^>]*>([^<]+)')
-  if ($m.Success) { return $m.Groups[1].Value }
+  if ($m.Success) { return $m.Groups[1].Value.Trim() }
   return ''
 }
 

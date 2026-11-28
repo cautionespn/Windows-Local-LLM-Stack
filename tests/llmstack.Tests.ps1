@@ -899,7 +899,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('27b', '35b-a3b', '122b') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
     $Script:Pages['https://ollama.com/library/qwen3.6'] = '<span class="inline-flex bg-indigo-50 px-2">vision</span><span class="inline-flex bg-indigo-50 px-2">tools</span><span class="inline-flex bg-indigo-50 px-2">thinking</span>'
     $Script:Pages['https://ollama.com/library/qwen3.6:27b'] = '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35</span>'
-    $Script:Pages['https://ollama.com/library/qwen3.6:122b'] = '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35moe</span>'
+    $Script:Pages['https://ollama.com/library/qwen3.6:122b'] = "<span class=`"hidden sm:block`">arch</span>`n<span class=`"text-neutral-400`">`n    qwen35moe`n  </span>"
     $Script:Pages['https://ollama.com/library/devstral-small-2/tags'] = '<a href="/library/devstral-small-2:123b">'
     $Script:Pages['https://ollama.com/library/devstral-small-2'] = '<span class="bg-indigo-50">vision</span>'
     $Script:Pages['https://ollama.com/library/nomic-embed-text'] = '<span class="bg-indigo-50">embedding</span>'
