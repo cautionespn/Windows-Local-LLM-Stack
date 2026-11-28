@@ -135,7 +135,7 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-Update` | Back up Open WebUI data, then update Ollama, Open WebUI and SearXNG and check the catalogue. |
 | `-Uninstall` | Guided teardown. Asks before removing each piece. |
 | `-CheckModels` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
-| `-RefreshCatalog` | Write `models.catalog.proposed` for review; never touches the live catalogue. Add `-Discover` to look for new model families. |
+| `-RefreshCatalog` | Write `models.catalog.proposed` for review; never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `-Discover` to also scan the 60 newest library families. |
 | `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. |
 | `-Start`, `-Stop` | Start or stop the services (what `llmstart` and `llmstop` run). |
 | `-Version`, `-Help` | |
@@ -152,7 +152,7 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-NoModel` | Install the services without downloading a model. |
 | `-OllamaVersion X.Y.Z` | Install this Ollama release instead of the latest. |
 | `-Yes` | Answer the install's own "go ahead?" question. It never answers removal, uninstall or Docker Desktop questions. |
-| `-Discover` | With the refresh modes: scan the Ollama library for new families. |
+| `-Discover` | With the refresh modes: also scan the 60 newest families in the Ollama library (can take a few minutes; progress shown). |
 
 Settings are stored in `C:\ProgramData\llmstack\config.json`. A later run reads them, and parameters override them. Ports must be 1–65535 and are checked as soon as the script starts, in every mode.
 
@@ -198,7 +198,9 @@ Picks come from `C:\ProgramData\llmstack\models.catalog`, a text file you can ed
 - `# Catalogue-Generation:` is shared with the macOS and Linux scripts: all three ship identical rows for a given generation. `-SyncModels` offers to replace a catalogue from an older generation, with a backup.
 - `-CheckModels`, `-RefreshCatalog` and `-RefreshCatalogApply` keep it current.
   - Dead tags are commented out in place.
-  - New variants are suggested only as `# REVIEW:` comments.
+  - New models are suggested only as `# REVIEW:` comments. The registry can't list a family's tags, so they come from each family's tags page on ollama.com, one per model: `latest` and builds such as `-q4_K_M` or `-bf16` are left out, and a tag that serves the same model as one you have is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
+  - Suggestions arrive with SIZE (from the registry manifest, rounded up) and, for tags such as `35b-a3b`, ARCH `moe` filled in. MIN_RAM, ROLE and NOTES stay `REVIEW`, so nothing is recommended until you finish the row.
+  - `-Recommend` and `-SyncModels` say how many suggestions are waiting and which would fit this machine.
   - Only a confirmed apply sets `Last-Updated`.
   - Every registry check is fail-soft: offline, nothing changes.
 
@@ -362,6 +364,14 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 `PROMPT.md` is the full specification the script is built to, exported from the maintainer's spec set; don't edit it by hand. `LLMSTACK_DATA_DIR` and `LLMSTACK_PROGRAM_DIR` move the data and program folders. `LLMSTACK_ALLOW_SERVER=1` lets CI install on Windows Server.
 
 ## Changelog
+
+### v1.2.0
+- **Fresh installs and `-Update` work again.** Open WebUI 0.13.5 (released 2026-11-25) crashes at startup on Windows, because it creates a temporary folder under `/tmp`, which Windows doesn't have. The installer now asks for any Open WebUI release except 0.13.5, so a later fixed release is still picked up, and `-Update` moves an install already on 0.13.5 back to 0.13.4. Verified by the end-to-end installs on Windows 11 ARM64 and Windows Server 2025 x64.
+- **Catalogue refresh finds the models that actually exist.** `-RefreshCatalog` used to guess tags from a fixed list of sizes, so it never saw sizes like `35b` or `122b`, and `-Discover` kept only families with a `:latest` tag, which hid families such as `qwen3.8-flash-next`. It now reads each family's tags page on ollama.com (the registry has no tag list) and keeps one tag per model, skipping builds and aliases. Suggestions come with SIZE, and ARCH for MoE tags, filled in, but stay commented out until you review them. A family whose page can't be read falls back to the old size probes.
+- **`-Discover` scans the 60 newest families** from `ollama.com/library?sort=newest`, with a progress line per family, and no longer needs a `:latest` tag.
+- **Suggestions are no longer silent.** `-Recommend` and `-SyncModels` say how many `# REVIEW:` suggestions are waiting and which would fit this machine. The same change as MacOS-Local-LLM-Stack 3.8.0.
+- **Verified:** new Pester tests with the page and manifest fetchers mocked, including SIZE under `de-DE`; real pages and manifests were checked from a Mac on 2026-11-28. **Not verified:** a real refresh on a Windows PC with this version.
+- **`PROMPT.md`** updated from the maintainer's spec.
 
 ### v1.1.0
 - **`-SyncModels` resumes a cut-off download by itself.** When a pull fails and the registry still has the tag, the script measures what Ollama has saved, pauses 10 seconds and pulls again, printing how much the last attempt kept. It carries on while attempts keep saving more and gives up after 3 in a row that save nothing, or after 10 in all if Ollama's progress files can't be read. Ctrl-C during a pause stops everything with nothing removed, as during a download. The same change as MacOS-Local-LLM-Stack 3.7.0, found on a work laptop whose security software reset a 23 GB download after 5.9 GB.

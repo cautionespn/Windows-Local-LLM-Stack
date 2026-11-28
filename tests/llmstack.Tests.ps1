@@ -100,7 +100,19 @@ BeforeEach {
   }
   Mock Test-LlmRegistryReachable { -not $Script:RegDown }
   Mock Get-LlmRegistryManifestId { param([string]$Tag) if ($Script:RegDown) { '' } else { Get-FakeId $Tag } }
-  Mock Find-LlmNewFamilies { @() }
+  # ollama.com pages by URL; tag -> tag whose manifest it serves; tag -> bytes.
+  $Script:Pages = @{}
+  $Script:Alias = @{}
+  $Script:Sizes = @{}
+  Mock Get-LlmWebPage { param([string]$Url) if ($Script:Pages.ContainsKey($Url)) { $Script:Pages[$Url] } else { '' } }
+  Mock Get-LlmManifest {
+    param([string]$Tag)
+    if ($Script:RegDown) { return [pscustomobject]@{ Code = '000'; Id = ''; Bytes = [long]-1 } }
+    if (-not ($Script:Live -contains '*' -or $Script:Live -contains $Tag -or $Tag -eq 'llama3.3:70b')) { return [pscustomobject]@{ Code = '404'; Id = ''; Bytes = [long]-1 } }
+    $canon = $Tag; if ($Script:Alias.ContainsKey($Tag)) { $canon = $Script:Alias[$Tag] }
+    $bytes = [long]1000000500; if ($Script:Sizes.ContainsKey($canon)) { $bytes = [long]$Script:Sizes[$canon] }
+    [pscustomobject]@{ Code = '200'; Id = (Get-FakeId $canon); Bytes = $bytes }
+  }
 
   Mock Invoke-LlmOllama {
     param([string[]]$Arguments)
@@ -823,6 +835,119 @@ Describe 'Catalogue refresh and validation' {
     $c = Get-Content $Script:CatalogPath
     $c | Should -Contain '32|qwen3.6:35b-a3b|23|moe|daily|yes|x'
     $c | Should -Contain '8|gone:1b|1|dense|daily|no|y'
+  }
+}
+
+Describe 'Catalogue suggestions from tags pages (1.2.0)' {
+  It 'takes one tag per model from the tags page, skips aliases, fills SIZE and ARCH, falls back to size probes' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '# --- Daily ---', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept', '# --- Light ---', '4|granite4.2:3b|2.2|dense|light|yes|light', '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form')
+    $links = @('27b', '27b-q4_K_M', '27b-coding-mtp-q4_K_M', '35b', '35b-a3b', '35b-a3b-bf16', '35b-a3b-mlx-bf16', '122b', 'latest') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`" class=`"t`">$_</a>" }
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = $links -join "`n"
+    $Script:Live = @('qwen3.6:35b-a3b', 'granite4.2:3b', 'qwen3.6:27b', 'qwen3.6:27b-q4_K_M', 'qwen3.6:35b', 'qwen3.6:35b-a3b-bf16', 'qwen3.6:122b', 'granite4.2:8b', 'granite4.2:30b')
+    $Script:Alias['qwen3.6:35b'] = 'qwen3.6:35b-a3b'
+    $Script:Sizes['qwen3.6:27b'] = 17769076933; $Script:Sizes['qwen3.6:122b'] = 81000000000
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    $p | Should -Contain '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.'
+    @($p -like '# REVIEW: REVIEW|qwen3.6:122b|81.0|REVIEW|*').Count | Should -Be 1
+    @($p -like '# REVIEW: REVIEW|granite4.2:30b|1.1|REVIEW|*').Count | Should -Be 1
+    @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
+    @($p -match 'qwen3\.6:(latest|27b-q4_K_M|35b-a3b-bf16)|mtp|mlx').Count | Should -Be 0
+    @($p -match 'granite4\.2:8b').Count | Should -Be 1
+    @($p -match '^REVIEW\|').Count | Should -Be 0
+    @($p -match '^# --- Suggested by -RefreshCatalog').Count | Should -Be 1
+    $out | Should -Match 'qwen3\.6: 2 new candidate\(s\)'
+    $out | Should -Match 'Tags page unavailable for granite4\.2; probed common sizes instead\.'
+  }
+  It 'takes the q4_K_M tag of a family that publishes only builds, with ARCH moe' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('125b-a6b-bf16', '125b-a6b-mlx-bf16', '125b-a6b-nvfp4', '125b-a6b-q4_K_M', '125b-a6b-q8_0', '125b-mlx') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
+    $Script:Live = @('qwen3.6:35b-a3b', 'qwen3.6:125b-a6b-q4_K_M', 'qwen3.6:125b-a6b-bf16')
+    $Script:Sizes['qwen3.6:125b-a6b-q4_K_M'] = 120058268427
+    [void](Get-Out { New-LlmCatalogProposal })
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -like '# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|*').Count | Should -Be 1
+    @($p -like '*qwen3.6:125b-a6b-bf16*').Count | Should -Be 0
+  }
+  # Independent review, 2026-11-28: an alias of a PENDING suggestion was
+  # suggested again on the next refresh. A latest-only page is not unavailable.
+  It 'skips aliases of kept and pending suggestions on later runs; a latest-only page has nothing new' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '4|granite4.2:3b|2.2|dense|light|yes|light', '16|qwen3.6:9b|6|dense|daily|yes|x')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('35b', '35b-a3b', '26b-a4b-it-qat', 'latest') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
+    $Script:Pages['https://ollama.com/library/granite4.2/tags'] = '<a href="/library/granite4.2:latest">'
+    $Script:Live = @('granite4.2:3b', 'granite4.2:8b', 'qwen3.6:9b', 'qwen3.6:35b', 'qwen3.6:35b-a3b', 'qwen3.6:26b-a4b-it-qat')
+    $Script:Alias['qwen3.6:35b'] = 'qwen3.6:35b-a3b'
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -like '# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|*').Count | Should -Be 1
+    @($p -like '# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|*').Count | Should -Be 1
+    @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
+    @($p -like '*granite4.2:8b*').Count | Should -Be 0
+    $out | Should -Match 'granite4\.2: 0 new candidate\(s\)'
+    $out | Should -Not -Match 'Tags page unavailable for granite4\.2'
+    Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
+    $out2 = Get-Out { New-LlmCatalogProposal }
+    $p2 = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p2 -like '*qwen3.6:35b|*').Count | Should -Be 0
+    @($p2 -like '*qwen3.6:35b-a3b|*').Count | Should -Be 1
+    $out2 | Should -Match 'qwen3\.6: 0 new candidate\(s\)'
+  }
+  It '-Discover reads the newest families, needs no :latest, and stops at DiscoverNewest' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = '<a href="/library/qwen3.6:35b-a3b">'
+    $idx = @('<a href="/library/qwen3.6">', '<a href="/library/flashy-next">', '<a href="/library/flashy-next">', '<a href="/library/nopage">')
+    foreach ($i in 1..70) { $idx += ('<a href="/library/fam{0:D2}">' -f $i) }
+    $Script:Pages['https://ollama.com/library?sort=newest'] = $idx -join "`n"
+    $Script:Pages['https://ollama.com/library/flashy-next/tags'] = "<a href=`"/library/flashy-next:125b-a6b-q4_K_M`">`n<a href=`"/library/flashy-next:125b-mlx`">"
+    $Script:Pages['https://ollama.com/library/fam70/tags'] = '<a href="/library/fam70:7b">'
+    $Script:Live = @('qwen3.6:35b-a3b', 'flashy-next:125b-a6b-q4_K_M', 'fam70:7b')
+    $Script:Sizes['flashy-next:125b-a6b-q4_K_M'] = 120058268427
+    [void](Get-Out { New-LlmCatalogProposal })
+    @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -match 'flashy-next' }).Count | Should -Be 0
+    $out = Get-Out { New-LlmCatalogProposal -DoDiscover }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -like '# REVIEW: REVIEW|flashy-next:125b-a6b-q4_K_M|120.1|moe|*').Count | Should -Be 1
+    $out | Should -Match 'scanning the 60 newest library families'
+    $out | Should -Match 'nopage: tags page unavailable'
+    @($p -match 'fam70').Count | Should -Be 0
+    $Script:Pages.Remove('https://ollama.com/library?sort=newest')
+    Get-Out { New-LlmCatalogProposal -DoDiscover } | Should -Match 'Could not fetch the library index; skipping discovery\.'
+  }
+  It 'formats SIZE culture-invariantly and rounds up' {
+    $old = [Threading.Thread]::CurrentThread.CurrentCulture
+    try {
+      [Threading.Thread]::CurrentThread.CurrentCulture = 'de-DE'
+      ConvertTo-LlmSizeGb 22621314381 | Should -Be '22.7'
+      ConvertTo-LlmSizeGb 81000000000 | Should -Be '81.0'
+      ConvertTo-LlmSizeGb -1 | Should -Be 'REVIEW'
+    } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $old }
+    Get-LlmManifestBytes '{"config":{"size":500},"layers":[{"size":22621313881}]}' | Should -Be 22621314381
+  }
+  It '-Recommend reports pending suggestions and lists only those within the budget' {
+    [void](Get-Out { Show-LlmRecommendations })
+    Get-Out { Show-LlmRecommendations } | Should -Not -Match 'await review'
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x`n# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x`n")
+    $out = Get-Out { Show-LlmRecommendations }
+    $out | Should -Match '(?m)^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
+    $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)\s*$'
+    $out | Should -Match 'delete the leading "# REVIEW: " in .*models\.catalog\.'
+    Set-Hw -RamGB 8
+    $small = Get-Out { Show-LlmRecommendations }
+    $small | Should -Match '4 suggested model'
+    $small | Should -Not -Match 'Would fit this machine'
+  }
+  It '-SyncModels reports pending suggestions, also when nothing fits' {
+    [void](Get-Out { Show-LlmRecommendations })
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n")
+    Set-Answers @('n', 'n', 'n', 'n', 'n')
+    $out = Get-Out { Invoke-LlmSync }
+    $out | Should -Not -Match 'THROWN'
+    $out | Should -Match '1 suggested model'
+    $out | Should -Match 'Would fit this machine: qwen3\.6:27b \(17\.8 GB\)'
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '256|huge:400b|300|dense|daily|yes|x', '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x')
+    $nofit = Get-Out { Invoke-LlmSync }
+    $nofit | Should -Match 'Nothing in the catalogue fits this machine'
+    $nofit | Should -Match '1 suggested model'
   }
 }
 

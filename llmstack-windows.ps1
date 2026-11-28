@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.1.0
+llmstack-windows.ps1  v1.2.0
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -87,7 +87,7 @@ if ($PSBoundParameters.ContainsKey('WebUIPort')) { $Script:Opt.WebUIPort = $WebU
 # Constants
 # ---------------------------------------------------------------------------
 $Script:ScriptName = 'llmstack-windows.ps1'
-$Script:ScriptVersion = '1.1.0'
+$Script:ScriptVersion = '1.2.0'
 $Script:CatalogDate = '2026-09-30'
 # Shared with the macOS and Ubuntu repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -130,8 +130,13 @@ $Script:ShawlVersion = '1.9.0'
 $Script:OpenWebUIRequirement = 'open-webui!=0.13.5'
 $Script:RegistryBase = 'https://registry.ollama.ai/v2/library'
 $Script:RegistryAccept = 'application/vnd.docker.distribution.manifest.v2+json'
-# Common size tokens probed for newer variants within a catalogue family.
+# Candidates come from each family's tags page on ollama.com: the registry
+# has no tag-list endpoint (tags/list is 404, LLM-017, 2026-11-28). These
+# size tokens are only the fallback when a catalogue family's page fails.
 $Script:ProbeSizes = @('1.5b','3b','4b','7b','8b','9b','11b','12b','14b','22b','27b','30b','32b','34b','70b','72b')
+$Script:LibraryBase = 'https://ollama.com/library'
+# -Discover scans this many of the newest library families.
+$Script:DiscoverNewest = 60
 $Script:ReviewHeader = "# --- Suggested by -RefreshCatalog: set every REVIEW field, then delete '# REVIEW: ' ---"
 
 $Script:OllamaService = 'llmstack-ollama'
@@ -618,39 +623,201 @@ function Test-LlmCatalogTags([switch]$Fix) {
   }
 }
 
-# Part B-lite: confirmed new "family:tag" variants of catalogue families.
-function Find-LlmFamilyVariants {
-  $existing = Get-LlmCatalogTags
-  $found = @()
-  foreach ($fam in (Get-LlmCatalogFamilies)) {
-    foreach ($base in $Script:ProbeSizes) {
-      foreach ($suffix in @('', '-instruct')) {
-        $cand = "${fam}:$base$suffix"
-        if ($existing -contains $cand) { continue }
-        if ((Get-LlmRegistryStatus $cand) -eq 'LIVE') { $found += $cand }
+# Part B: candidates from the tags a family actually publishes. Until 1.2.0
+# this guessed <family>:<size> from ProbeSizes and, with -Discover, required
+# a live :latest. Both hid real models: sizes such as 35b and 122b were never
+# probed, and qwen3.8-flash-next has no :latest (deepthought, LLM-016). All
+# fetches are fail-soft.
+
+# An ollama.com page as one string, or '' on any failure.
+function Get-LlmWebPage([string]$Url) {
+  $r = Invoke-LlmNative 'curl.exe' @('-s', '-f', '--max-time', '15', $Url)
+  if ($r.Code -ne 0) { return '' }
+  return ($r.Output -join "`n")
+}
+
+# A tag's manifest: HTTP status, manifest ID (as -SyncModels computes it) and
+# the summed config and layer sizes in bytes (-1 when none can be read).
+function Get-LlmManifest([string]$Tag) {
+  $res = [pscustomobject]@{ Code = '000'; Id = ''; Bytes = [long]-1 }
+  $i = $Tag.IndexOf(':')
+  if ($i -lt 1) { return $res }
+  $f = [IO.Path]::GetTempFileName()
+  try {
+    $r = Invoke-LlmNative 'curl.exe' @('-s', '-o', $f, '-w', '%{http_code}', '--max-time', '15', '-H', "Accept: $($Script:RegistryAccept)", "$($Script:RegistryBase)/$($Tag.Substring(0, $i))/manifests/$($Tag.Substring($i + 1))")
+    $code = ($r.Output -join '').Trim()
+    if ($code -notmatch '^\d{3}$') { $code = '000' }
+    $res.Code = $code
+    if ($code -eq '200' -and (Get-Item -LiteralPath $f).Length -gt 0) {
+      $res.Id = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12)
+      $res.Bytes = Get-LlmManifestBytes ([IO.File]::ReadAllText($f))
+    }
+  } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+  return $res
+}
+
+# Sum of every "size" field in a manifest body (config plus layers), or -1.
+function Get-LlmManifestBytes([string]$Text) {
+  [long]$sum = 0
+  foreach ($m in [regex]::Matches($Text, '"size"\s*:\s*(\d+)')) { $sum += [long]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) }
+  if ($sum -le 0) { return [long]-1 }
+  return $sum
+}
+
+# SIZE_GB from bytes: 10^9-byte GB rounded UP to one decimal, so a suggestion
+# never understates what it needs; REVIEW when unknown. Invariant culture:
+# de-DE would otherwise write 22,7.
+function ConvertTo-LlmSizeGb([long]$Bytes) {
+  if ($Bytes -le 0) { return 'REVIEW' }
+  $tenths = [Math]::Ceiling([double]$Bytes / 100000000)
+  return ($tenths / 10).ToString('F1', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+# ARCH: moe when a token reads a<digits>b (35b-a3b, 26b-a4b-it-qat), else
+# REVIEW. Nothing infers dense.
+function Get-LlmTagArch([string]$TagPart) {
+  foreach ($tok in $TagPart.Split('-')) { if ($tok -match '^(?i)a\d+b$') { return 'moe' } }
+  return 'REVIEW'
+}
+
+# Tags listed on a family's tags page, in page order, unique.
+function Get-LlmPageTags([string]$Family) {
+  $html = Get-LlmWebPage "$($Script:LibraryBase)/$Family/tags"
+  if (-not $html) { return @() }
+  $seen = @{}; $tags = @()
+  foreach ($m in [regex]::Matches($html, 'href="/library/' + [regex]::Escape($Family) + ':([^"]+)"')) {
+    $v = $m.Groups[1].Value
+    if (-not $seen.ContainsKey($v)) { $seen[$v] = $true; $tags += $v }
+  }
+  return $tags
+}
+
+# One tag per model, not one per build: drop latest and any tag with a build
+# token; if nothing is left, keep the tags whose only build token is a final
+# q4_K_M (families that publish only builds). Longest first, so that of two
+# aliases the more explicit name is kept.
+function Select-LlmModelTags([string[]]$Tags) {
+  $keep = @(); $q4 = @()
+  foreach ($t in $Tags) {
+    if (-not $t -or $t -eq 'latest') { continue }
+    $toks = $t.Split('-'); $nb = 0; $lastQ = $false
+    for ($i = 0; $i -lt $toks.Count; $i++) {
+      if ($toks[$i] -match '^(?i)(q[0-9].*|fp16|bf16|nvfp4|mxfp8|mlx.*|mtp.*|dflash.*)$') {
+        $nb++
+        if ($i -eq $toks.Count - 1 -and $toks[$i] -ieq 'q4_K_M') { $lastQ = $true }
       }
     }
+    if ($nb -eq 0) { $keep += $t } elseif ($nb -eq 1 -and $lastQ) { $q4 += $t }
+  }
+  $list = $keep; if ($list.Count -eq 0) { $list = $q4 }
+  return @($list | Sort-Object @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })
+}
+
+# Vet a family's candidate tags (best first). Skips tags already in the
+# catalogue or already suggested, tags the registry doesn't serve, and
+# aliases: a manifest ID equal to that of a catalogue tag or pending
+# suggestion of this family, or of a candidate already kept. Pending
+# suggestions seed the IDs too: otherwise, once qwen3.6:35b-a3b waits as a
+# suggestion, its alias qwen3.6:35b would be suggested on the next refresh
+# (independent review, 2026-11-28). Returns Tag/Size/Arch objects.
+function Find-LlmCandidates([string]$Family, [string[]]$Tags) {
+  $catTags = @(Get-LlmCatalogTags | Where-Object { $_.StartsWith("${Family}:") })
+  $current = (Get-LlmCatalogLines) -join "`n"
+  $revTags = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW: REVIEW\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  $ids = @()
+  foreach ($ct in @($catTags + $revTags)) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
+  $found = @()
+  foreach ($t in $Tags) {
+    if (-not $t) { continue }
+    $tag = "${Family}:$t"
+    if ($catTags -contains $tag) { continue }
+    if ($current.Contains("# REVIEW: REVIEW|$tag|")) { continue }
+    $m = Get-LlmManifest $tag
+    if ($m.Code -ne '200') { continue }
+    if ($m.Id -and $ids -contains $m.Id) { continue }
+    if ($m.Id) { $ids += $m.Id }
+    $found += [pscustomobject]@{ Tag = $tag; Size = (ConvertTo-LlmSizeGb $m.Bytes); Arch = (Get-LlmTagArch $t) }
   }
   return $found
 }
 
-# Part B-full (-Discover): scrape ollama.com/library for new family names.
-# Fragile HTML, so wholly fail-soft. Every name is manifest-confirmed.
-function Find-LlmNewFamilies {
-  $r = Invoke-LlmNative 'curl.exe' @('-s', '--max-time', '15', 'https://ollama.com/library')
-  $html = $r.Output -join "`n"
-  if ($r.Code -ne 0 -or -not $html) {
-    Write-LlmWarn 'Could not fetch the library index; skipping discovery.'
-    return @()
-  }
+# Family names from library?sort=newest, in page order, not already in the
+# catalogue, at most DiscoverNewest. Fragile HTML, so fail-soft.
+function Get-LlmNewestFamilies {
+  $html = Get-LlmWebPage "$($Script:LibraryBase)?sort=newest"
+  if (-not $html) { return @() }
   $known = Get-LlmCatalogFamilies
-  $names = @([regex]::Matches($html, 'href="/library/([a-zA-Z0-9._-]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-  $found = @()
-  foreach ($n in $names) {
+  $seen = @{}; $names = @()
+  foreach ($m in [regex]::Matches($html, 'href="/library/([a-zA-Z0-9._-]+)"')) {
+    $n = $m.Groups[1].Value
+    if ($seen.ContainsKey($n)) { continue }
+    $seen[$n] = $true
     if ($known -contains $n) { continue }
-    if ((Get-LlmRegistryStatus "${n}:latest") -eq 'LIVE') { $found += $n }
+    $names += $n
+    if ($names.Count -ge $Script:DiscoverNewest) { break }
   }
-  return $found
+  return $names
+}
+
+# Every candidate: the catalogue's families, and with -DoDiscover the newest
+# library families. One progress line per family.
+function Find-LlmAllCandidates([switch]$DoDiscover) {
+  $all = @()
+  $fams = @(Get-LlmCatalogFamilies)
+  Write-LlmLog "Looking for new tags in the $($fams.Count) families already in your catalogue"
+  $i = 0
+  foreach ($fam in $fams) {
+    $i++
+    $raw = @(Get-LlmPageTags $fam)
+    if ($raw.Count -eq 0) {
+      $probe = @(); foreach ($b in $Script:ProbeSizes) { $probe += $b; $probe += "$b-instruct" }
+      $c = @(Find-LlmCandidates $fam $probe)
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s). Tags page unavailable for {2}; probed common sizes instead.' -f $i, $fams.Count, $fam, $c.Count)
+    } else {
+      # A page that loads but lists only latest or builds simply has nothing new.
+      $tags = @(Select-LlmModelTags $raw)
+      $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
+      Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $fams.Count, $fam, $c.Count)
+    }
+    $all += $c
+  }
+  if (-not $DoDiscover) { return $all }
+  $new = @(Get-LlmNewestFamilies)
+  if ($new.Count -eq 0) {
+    Write-LlmWarn 'Could not fetch the library index; skipping discovery.'
+    return $all
+  }
+  Write-LlmLog "Discovering: scanning the $($new.Count) newest library families"
+  $i = 0
+  foreach ($fam in $new) {
+    $i++
+    $raw = @(Get-LlmPageTags $fam)
+    if ($raw.Count -eq 0) { Write-LlmLine ('  [{0}/{1}] {2}: tags page unavailable' -f $i, $new.Count, $fam); continue }
+    $tags = @(Select-LlmModelTags $raw)
+    $c = @(); if ($tags.Count -gt 0) { $c = @(Find-LlmCandidates $fam $tags) }
+    Write-LlmLine ('  [{0}/{1}] {2}: {3} new candidate(s)' -f $i, $new.Count, $fam, $c.Count)
+    $all += $c
+  }
+  return $all
+}
+
+# Pending suggestions: -Recommend and -SyncModels print how many "# REVIEW:"
+# lines wait in the catalogue and which would fit the budget. Before 1.2.0 a
+# confirmed apply added them and nothing ever said so (deepthought, LLM-016).
+function Write-LlmPendingSuggestions($Sys) {
+  $rev = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })
+  if ($rev.Count -eq 0) { return }
+  $fits = @()
+  foreach ($l in $rev) {
+    $f = ($l -replace '^# REVIEW: ', '').Split('|')
+    if ($f.Count -lt 3) { continue }
+    $s = $f[2].Trim()
+    if ($s -match '^\d+(\.\d+)?$' -and [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture) -le $Sys.BudgetGB) { $fits += "$($f[1].Trim()) ($s GB)" }
+  }
+  Write-LlmLine ''
+  Write-LlmLine "$($rev.Count) suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed."
+  if ($fits.Count -gt 0) { Write-LlmLine "  Would fit this machine: $($fits -join ', ')" }
+  Write-LlmLine "  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading `"# REVIEW: `" in $($Script:CatalogPath)."
 }
 
 # Part B/C core: write models.catalog.proposed beside the live file. Walks
@@ -680,14 +847,11 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
       default { $out.Add((Format-LlmCatalogRow $r $r.Verified)) }
     }
   }
-  $cands = @(Find-LlmFamilyVariants)
-  if ($DoDiscover) { foreach ($f in (Find-LlmNewFamilies)) { $cands += "${f}:latest" } }
-  $current = (Get-LlmCatalogLines) -join "`n"
-  foreach ($c in $cands) {
-    if (-not $c) { continue }
-    if ($current.Contains("# REVIEW: REVIEW|$c|")) { continue }
+  # Candidates are vetted (live, new, not an alias) as they are collected.
+  foreach ($c in @(Find-LlmAllCandidates -DoDiscover:$DoDiscover)) {
+    if ($null -eq $c) { continue }
     if (-not $out.Contains($Script:ReviewHeader)) { $out.Add($Script:ReviewHeader) }
-    $out.Add("# REVIEW: REVIEW|$c|REVIEW|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, SIZE, ARCH, ROLE and NOTES.")
+    $out.Add("# REVIEW: REVIEW|$($c.Tag)|$($c.Size)|$($c.Arch)|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.")
     $added++
   }
   Save-LlmCatalogText $proposed (($out -join "`n") + "`n")
@@ -1067,6 +1231,7 @@ function Show-LlmRecommendations {
     Write-LlmLine "             $($r.Notes)"
   }
   if (-not $found) { Write-LlmLine ''; Write-LlmLine "  Nothing in the catalogue fits a $(Format-LlmNumber $sys.BudgetGB) GB budget." }
+  Write-LlmPendingSuggestions $sys
   Show-LlmCatalogAge
   Write-LlmLine "Catalogue file: $($Script:CatalogPath)"
   if ((Test-Path -LiteralPath $Script:CatalogPath) -and (Test-LlmCatalogPredatesBuiltin)) {
@@ -1145,10 +1310,12 @@ MODES
     -CheckModels    Validate catalogue tags against the Ollama registry and
                     correct the VERIFIED column.
     -RefreshCatalog Write models.catalog.proposed: tags re-validated in place,
-                    dead ones commented out, newer variants in your families
-                    suggested as "# REVIEW:" comments. Never touches the live
-                    catalogue. Add -Discover to scan the Ollama library for
-                    new families.
+                    dead ones commented out, and the other models your
+                    families publish (read from each family's tags page on
+                    ollama.com, one per model, with SIZE and ARCH filled in)
+                    suggested as "# REVIEW:" comments, which -Recommend and
+                    -SyncModels list. Never touches the live catalogue. Add
+                    -Discover to also scan the $($Script:DiscoverNewest) newest library families.
     -RefreshCatalogApply
                     As -RefreshCatalog, then replace the live catalogue after
                     a backup and confirmation, setting Last-Updated.
@@ -1167,7 +1334,8 @@ OPTIONS
     -Yes            Answer the install's own go-ahead question with yes.
                     Never answers removal, uninstall or Docker Desktop
                     questions.
-    -Discover       With the refresh modes: scan for new families.
+    -Discover       With the refresh modes: also scan the $($Script:DiscoverNewest) newest
+                    library families (can take a few minutes; progress shown).
 MODEL SELECTION
     Within each role, the largest catalogue entry passing three gates wins:
       1. Its size fits the budget: $($Script:VramBudgetPct) percent of the largest usable
@@ -1971,6 +2139,7 @@ function Invoke-LlmSync {
   if ($picks.Count -eq 0) {
     Write-LlmWarn 'Nothing in the catalogue fits this machine, so there is nothing to sync.'
     Write-LlmLine '    Run -Recommend for details.'
+    Write-LlmPendingSuggestions $sys
     return
   }
   $pickTags = @($picks | ForEach-Object { $_.Tag })
@@ -1993,6 +2162,7 @@ function Invoke-LlmSync {
     Write-LlmLine ('  {0,-30} {1,6} GB  {2,-5}  {3,-13}  {4}' -f $p.Tag, $p.Size, $p.Arch, $p.State, $p.Roles)
   }
   if (-not $reachable) { Write-LlmLine '  (Registry unreachable: installed picks were not checked for newer builds.)' }
+  Write-LlmPendingSuggestions $sys
 
   # 4. Choose what to pull or update.
   $sel = @()
