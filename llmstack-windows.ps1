@@ -738,9 +738,11 @@ function Get-LlmMinRam([string]$Size) {
 }
 
 # Capability badges on a family's page (vision tools thinking audio
-# embedding); empty when the page can't be read.
+# embedding); empty when the page lists none, and '?' when the page can't
+# be read.
 function Get-LlmFamilyCaps([string]$Family) {
   $html = Get-LlmWebPage "$($Script:LibraryBase)/$Family"
+  if (-not $html) { return @('?') }
   $caps = @()
   foreach ($m in [regex]::Matches($html, 'bg-indigo-50[^"]*">([a-z]+)</span>')) {
     $v = $m.Groups[1].Value
@@ -752,7 +754,7 @@ function Get-LlmFamilyCaps([string]$Family) {
 # The "arch" a tag's page shows (qwen35moe, gemma4...), or ''.
 function Get-LlmTagPageArch([string]$Tag) {
   $html = Get-LlmWebPage "$($Script:LibraryBase)/$Tag"
-  $m = [regex]::Match($html, '<span class="hidden sm:block">arch</span><span[^>]*>([^<]+)')
+  $m = [regex]::Match($html, '<span class="hidden sm:block">arch</span>\s*<span[^>]*>([^<]+)')
   if ($m.Success) { return $m.Groups[1].Value }
   return ''
 }
@@ -768,16 +770,24 @@ function Get-LlmTagPageArch([string]$Tag) {
 # 2026-11-28). With -AcceptNew, pending suggestions of a catalogue family
 # are vetted again (so they can be accepted) instead of skipped.
 function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = @(), [string]$Src = 'C') {
+  # A family page that can't be read gives '?': daily only, and nothing from
+  # this family is accepted live, since its roles may be incomplete.
+  $capsList = 'no capabilities listed'
+  if ($Caps -contains '?') { $Caps = @(); $capsList = 'capabilities unknown'; if ($Src -eq 'C') { $Src = 'N' } }
+  elseif ($Caps.Count -gt 0) { $capsList = $Caps -join ', ' }
   $revet = ($Src -eq 'C' -and [bool]$Script:Opt.AcceptNew)
   $catTags = @(Get-LlmCatalogTags | Where-Object { $_.StartsWith("${Family}:") })
   $lines = @(Get-LlmCatalogLines)
-  $revTags = @()
-  if (-not $revet) {
-    $revTags = @($lines | Where-Object { $_ -match '^# REVIEW: [^|]*\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  $revTags = @($lines | Where-Object { $_ -match '^# REVIEW: [^|]*\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  if ($revet) {
+    # Pending tags on this run's list are vetted again, so only those that
+    # aren't seed the alias IDs (an alias of a pending tag that dropped off
+    # the page must not be accepted beside it).
+    $listed = @($Tags | ForEach-Object { "${Family}:$_" })
+    $revTags = @($revTags | Where-Object { $listed -notcontains $_ })
   }
   $ids = @()
   foreach ($ct in @($catTags + $revTags)) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
-  $capsList = 'no capabilities listed'; if ($Caps.Count -gt 0) { $capsList = $Caps -join ', ' }
   $today = Get-Date -Format 'yyyy-MM-dd'
   $found = @()
   foreach ($t in $Tags) {
@@ -944,6 +954,9 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
       $acceptedRows += $row
       continue
     }
+    # Re-vetted for -AcceptNew but not accepted: its old comment stays, and
+    # no second one is added, so comments never pile up.
+    if (Test-LlmSuggested $c.Tag @(Get-LlmCatalogLines)) { continue }
     $hasHeader = $false; foreach ($o in $out) { if ($o.StartsWith('# --- Suggested by -RefreshCatalog') -or $o.StartsWith('# --- Suggested by --refresh-catalog')) { $hasHeader = $true } }
     if (-not $hasHeader) { $out.Add($Script:ReviewHeader) }
     $out.Add("# REVIEW: $row")
