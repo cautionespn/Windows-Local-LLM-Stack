@@ -122,6 +122,12 @@ $Script:DefaultRamMts = 3200
 $Script:AssumedChannels = 2
 
 $Script:ShawlVersion = '1.9.0'
+# Open WebUI 0.13.5 (2026-11-25) crashes at import on Windows: it calls
+# tempfile.mkdtemp(dir='/tmp'), and /tmp doesn't exist here (both CI runners,
+# 2026-11-28). 0.13.4 lacks the line. Excluding just that release keeps later
+# ones flowing, and on -Update moves a venv already on 0.13.5 back. Re-check
+# each new release; add it here if it still has the line.
+$Script:OpenWebUIRequirement = 'open-webui!=0.13.5'
 $Script:RegistryBase = 'https://registry.ollama.ai/v2/library'
 $Script:RegistryAccept = 'application/vnd.docker.distribution.manifest.v2+json'
 # Common size tokens probed for newer variants within a catalogue family.
@@ -1513,7 +1519,7 @@ function Invoke-LlmUv([string[]]$Arguments) {
 function Install-LlmWebUIPackages {
   $py = Join-Path $Script:VenvDir 'Scripts\python.exe'
   if ((Invoke-LlmUv @('pip', 'install', '--python', $py, '--upgrade', 'torch', '--index-url', 'https://download.pytorch.org/whl/cpu')) -ne 0) { return $false }
-  if ((Invoke-LlmUv @('pip', 'install', '--python', $py, '--upgrade-package', 'open-webui', 'open-webui')) -ne 0) { return $false }
+  if ((Invoke-LlmUv @('pip', 'install', '--python', $py, '--upgrade-package', 'open-webui', $Script:OpenWebUIRequirement)) -ne 0) { return $false }
   return $true
 }
 
