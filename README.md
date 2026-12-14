@@ -370,6 +370,9 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 
 ## Changelog
 
+### v1.5.2
+- **`-SyncModels` understands manifest lists.** A model the registry serves as several builds counts as current whichever build Ollama pulled, instead of showing as outdated after every update.
+
 ### v1.5.1
 - When no waiting suggestion fits this machine, the waiting-suggestions message says so and why (needs more memory, over the model budget, dense and over the dense cap, not filled in, or can't be adopted), and no longer suggests `-Adopt`.
 

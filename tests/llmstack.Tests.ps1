@@ -51,10 +51,11 @@ BeforeAll {
   }
   # ID `ollama list` shows for a build: first 12 hex of SHA-256 of its manifest.
   # The fake registry serves "manifest:<tag>:v1"; stale builds used ":old".
-  function Get-FakeId([string]$Tag, [string]$Rev = 'v1') {
+  function Get-FakeDigest([string]$Tag, [string]$Rev = 'v1') {
     $sha = [Security.Cryptography.SHA256]::Create()
-    (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("manifest:${Tag}:$Rev")) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 12)
+    ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("manifest:${Tag}:$Rev")) | ForEach-Object { $_.ToString('x2') }) -join ''
   }
+  function Get-FakeId([string]$Tag, [string]$Rev = 'v1') { (Get-FakeDigest $Tag $Rev).Substring(0, 12) }
   function Set-Catalog([string[]]$Lines) { [IO.File]::WriteAllText($Script:CatalogPath, (($Lines -join "`n") + "`n")) }
 }
 
@@ -70,9 +71,12 @@ BeforeEach {
   New-Data
   Set-Hw
   Set-Answers @()
-  $Script:Ollama = @{ Models = @(); Stale = @(); PullFail = @(); Down = $false; Embed = @(); Calls = (New-Object System.Collections.Generic.List[string]) }
+  $Script:Ollama = @{ Models = @(); Stale = @(); Mlx = @(); PullFail = @(); Down = $false; Embed = @(); Calls = (New-Object System.Collections.Generic.List[string]) }
   $Script:Live = @()      # tags the fake registry serves; '*' means all
   $Script:RegDown = $false
+  $Script:Lists = @()     # tags the fake registry serves as a manifest list (gguf + mlx)
+  $Script:EmptyLists = @()  # tags served as a manifest list with no entries
+  $Script:CurlAccepts = New-Object System.Collections.Generic.List[string]
   $Script:ResumePauseS = 0  # resuming a cut-off pull never waits in tests
 
   Mock Get-LlmOsInfo { [pscustomobject]@{ Caption = 'Microsoft Windows 11 Pro'; Build = $Script:Hw.Build; ProductType = $Script:Hw.Product } }
@@ -99,7 +103,32 @@ BeforeEach {
     return '000'
   }
   Mock Test-LlmRegistryReachable { -not $Script:RegDown }
-  Mock Get-LlmRegistryManifestId { param([string]$Tag) if ($Script:RegDown) { '' } else { Get-FakeId $Tag } }
+  # Registry manifest fetches by curl.exe, so the real fetch and its Accept
+  # header are exercised: a manifest list for tags in $Script:Lists (entries
+  # "manifest:<tag>:v1" gguf and ":mlx"), an empty list for $Script:EmptyLists,
+  # when Ollama's list type is accepted; otherwise "manifest:<tag>:v1".
+  Mock Invoke-LlmNative -ParameterFilter { $Exe -eq 'curl.exe' -and (($Arguments -join ' ') -match '/v2/library/[^/]+/manifests/') } {
+    param([string[]]$Arguments)
+    if ($Script:RegDown) { return [pscustomobject]@{ Code = 7; Output = @() } }
+    $a = @($Arguments); $acc = ''; $path = ''; $url = ''
+    for ($k = 0; $k -lt $a.Count; $k++) {
+      if ($a[$k] -eq '-H' -and $k + 1 -lt $a.Count) { $acc = $a[$k + 1] }
+      if ($a[$k] -eq '-o' -and $k + 1 -lt $a.Count) { $path = $a[$k + 1] }
+      if ($a[$k] -like 'http*') { $url = $a[$k] }
+    }
+    $Script:CurlAccepts.Add($acc)
+    $null = $url -match '/v2/library/([^/]+)/manifests/(.+)$'
+    $tag = "$($Matches[1]):$($Matches[2])"
+    $list = $acc -cmatch 'manifest\.list'
+    if ($list -and $Script:Lists -ccontains $tag) {
+      $d = '"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:'
+      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{' + $d + (Get-FakeDigest $tag 'v1') + '","runner":"llamacpp","format":"gguf"},{' + $d + (Get-FakeDigest $tag 'mlx') + '","runner":"mlx","format":"safetensors"}]}'
+    } elseif ($list -and $Script:EmptyLists -ccontains $tag) {
+      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[]}'
+    } else { $body = "manifest:${tag}:v1" }
+    if ($path) { [IO.File]::WriteAllText($path, $body) }
+    return [pscustomobject]@{ Code = 0; Output = @() }
+  }
   # ollama.com pages by URL; tag -> tag whose manifest it serves; tag -> bytes.
   $Script:Pages = @{}
   $Script:Alias = @{}
@@ -123,7 +152,8 @@ BeforeEach {
         $o = @('NAME                      ID              SIZE      MODIFIED')
         foreach ($m in $Script:Ollama.Models) {
           $n = ConvertTo-LlmModelName $m
-          $rev = 'v1'; if ($Script:Ollama.Stale -contains $n) { $rev = 'old' }
+          $rev = 'v1'; if ($Script:Ollama.Mlx -contains $n) { $rev = 'mlx' }
+          if ($Script:Ollama.Stale -contains $n) { $rev = 'old' }
           $o += "$m    $(Get-FakeId $n $rev)    4.1 GB    2 weeks ago"
         }
         return [pscustomobject]@{ Code = 0; Output = $o }
@@ -675,6 +705,44 @@ Write-Host 'AFTER THE PULL'
     $out | Should -Not -Match 'Update gemma4'
     $Script:Ollama.Calls | Should -Contain 'pull qwen3.6:35b-a3b'
     $out | Should -Match 'Updated:\s+qwen3\.6:35b-a3b'
+  }
+  It 'with a manifest list, any entry is current and no entry is outdated (1.5.2)' {
+    $Script:Ollama.Models = @('qwen3.6:35b-a3b', 'gemma4:26b-a4b-it-qat')
+    $Script:Lists = @('qwen3.6:35b-a3b', 'gemma4:26b-a4b-it-qat')
+    $Script:Ollama.Mlx = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n')
+    $out = Get-Out { Invoke-LlmSync }
+    $out | Should -Not -Match 'THROWN'
+    $out | Should -Match 'qwen3\.6:35b-a3b .* current'
+    $out | Should -Match 'gemma4:26b-a4b-it-qat .* current'
+    $out | Should -Not -Match 'Update '
+    # An ID matching no entry is outdated; an MLX-style ID against a single manifest too.
+    $Script:Lists = @('qwen3.6:35b-a3b')
+    $Script:Ollama.Mlx = @('gemma4:26b-a4b-it-qat')
+    $Script:Ollama.Stale = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n', 'n')
+    $out = Get-Out { Invoke-LlmSync }
+    $out | Should -Match 'qwen3\.6:35b-a3b .* outdated'
+    $out | Should -Match 'gemma4:26b-a4b-it-qat .* outdated'
+  }
+  It 'reads a manifest list and a single manifest from the fetched body (1.5.2)' {
+    $Script:Lists = @('x:1b')
+    $ids = @(Get-LlmRegistryBuildIds 'x:1b')
+    $ids.Count | Should -Be 2
+    $ids | Should -Contain (Get-FakeId 'x:1b' 'mlx')
+    $one = @(Get-LlmRegistryBuildIds 'y:1b')
+    $one.Count | Should -Be 1
+    $one[0] | Should -Be (Get-FakeId 'y:1b')
+    # The real fetch asks as Ollama does.
+    $Script:CurlAccepts[$Script:CurlAccepts.Count - 1] | Should -BeExactly 'Accept: application/vnd.ollama.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+    # A list with no entries gives no IDs, so a pick would be unchecked.
+    $Script:EmptyLists = @('z:1b')
+    @(Get-LlmRegistryBuildIds 'z:1b').Count | Should -Be 0
+    $Script:Ollama.Models = @('qwen3.6:35b-a3b'); $Script:Lists = @(); $Script:EmptyLists = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n')
+    Get-Out { Invoke-LlmSync } | Should -Match 'qwen3\.6:35b-a3b .* unchecked'
+    $Script:RegDown = $true
+    @(Get-LlmRegistryBuildIds 'y:1b').Count | Should -Be 0
   }
   It 'a failed update blocks every removal' {
     $Script:Ollama.Models = @('qwen3.6:35b-a3b', 'llama3.3:70b')

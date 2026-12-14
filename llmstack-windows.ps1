@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.5.1
+llmstack-windows.ps1  v1.5.2
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -93,7 +93,7 @@ if ($PSBoundParameters.ContainsKey('WebUIPort')) { $Script:Opt.WebUIPort = $WebU
 # Constants
 # ---------------------------------------------------------------------------
 $Script:ScriptName = 'llmstack-windows.ps1'
-$Script:ScriptVersion = '1.5.1'
+$Script:ScriptVersion = '1.5.2'
 $Script:CatalogDate = '2026-09-30'
 # Shared with the macOS and Ubuntu repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -136,6 +136,8 @@ $Script:ShawlVersion = '1.9.0'
 $Script:OpenWebUIRequirement = 'open-webui!=0.13.5'
 $Script:RegistryBase = 'https://registry.ollama.ai/v2/library'
 $Script:RegistryAccept = 'application/vnd.docker.distribution.manifest.v2+json'
+# What Ollama itself accepts: a manifest list where the registry has one.
+$Script:RegistryListAccept = "application/vnd.ollama.manifest.list.v2+json, $($Script:RegistryAccept)"
 # Candidates come from each family's tags page on ollama.com: the registry
 # has no tag-list endpoint (tags/list is 404, LLM-017, 2026-11-28). These
 # size tokens are only the fallback when a catalogue family's page fails.
@@ -661,7 +663,7 @@ function Get-LlmWebPage([string]$Url) {
   return ($r.Output -join "`n")
 }
 
-# A tag's manifest: HTTP status, manifest ID (as -SyncModels computes it) and
+# A tag's manifest: HTTP status, manifest ID (of the Docker manifest only) and
 # the summed config and layer sizes in bytes (-1 when none can be read).
 function Get-LlmManifest([string]$Tag) {
   $res = [pscustomobject]@{ Code = '000'; Id = ''; Bytes = [long]-1 }
@@ -2475,16 +2477,39 @@ function Test-LlmEmbeddingModel([string]$Name) {
   return $false
 }
 
-# The `ollama list` ID is the first 12 hex digits of the SHA-256 of the
-# model's manifest, which the registry serves byte for byte. Empty when the
-# manifest could not be fetched.
-function Get-LlmRegistryManifestId([string]$Tag) {
+# Fetch what the registry serves for $Tag, asked as Ollama asks, into $Path.
+# $true when a non-empty body arrived.
+function Get-LlmRegistryManifestFile([string]$Tag, [string]$Path) {
   $i = $Tag.IndexOf(':')
+  $r = Invoke-LlmNative 'curl.exe' @('-s', '-f', '--max-time', '15', '-H', "Accept: $($Script:RegistryListAccept)", '-o', $Path, "$($Script:RegistryBase)/$($Tag.Substring(0, $i))/manifests/$($Tag.Substring($i + 1))")
+  return ($r.Code -eq 0 -and (Test-Path -LiteralPath $Path) -and (Get-Item -LiteralPath $Path).Length -gt 0)
+}
+
+# The IDs a current install of $Tag may have, or none if the manifest could
+# not be fetched. The ID `ollama list` shows is the first 12 hex digits of
+# the digest of the manifest Ollama pulled. The registry serves either one
+# manifest (the ID is its SHA-256) or a manifest list with one entry per
+# build, such as GGUF for llama.cpp and MLX safetensors (the ID is the digest
+# of whichever entry Ollama chose, so any entry is current). Until 1.5.2 only
+# the Docker manifest was asked for, which for a listed tag is the GGUF
+# entry, so another entry always looked outdated (deepthought, LLM-019 to
+# LLM-021, 2026-12-14).
+function Get-LlmRegistryBuildIds([string]$Tag) {
   $f = [IO.Path]::GetTempFileName()
   try {
-    $r = Invoke-LlmNative 'curl.exe' @('-s', '-f', '--max-time', '15', '-H', "Accept: $($Script:RegistryAccept)", '-o', $f, "$($Script:RegistryBase)/$($Tag.Substring(0, $i))/manifests/$($Tag.Substring($i + 1))")
-    if ($r.Code -ne 0 -or (Get-Item -LiteralPath $f).Length -eq 0) { return '' }
-    return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12)
+    if (-not (Get-LlmRegistryManifestFile $Tag $f)) { return @() }
+    $text = [IO.File]::ReadAllText($f)
+    # A list: a "manifests" array and the list media type (a list holds no
+    # other digests). An empty list gives no IDs, so the pick is unchecked.
+    if ($text -cmatch '"manifests"' -and $text -cmatch 'vnd\.ollama\.manifest\.list') {
+      $ids = New-Object Collections.Generic.List[string]
+      foreach ($m in [regex]::Matches($text, 'sha256:([0-9a-f]{64})')) {
+        $id = $m.Groups[1].Value.Substring(0, 12)
+        if (-not $ids.Contains($id)) { $ids.Add($id) }
+      }
+      return @($ids)
+    }
+    return @((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12))
   } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
 }
 
@@ -2677,9 +2702,9 @@ function Invoke-LlmSync {
     elseif (-not $reachable) { $p.State = 'unchecked' }
     else {
       $lid = ''; foreach ($m in $inst) { if ($m.Name -eq $p.Tag) { $lid = $m.Id } }
-      $rid = Get-LlmRegistryManifestId $p.Tag
-      if (-not $rid -or -not $lid) { $p.State = 'unchecked' }
-      elseif ($rid -eq $lid) { $p.State = 'current' }
+      $rids = @(Get-LlmRegistryBuildIds $p.Tag)
+      if ($rids.Count -eq 0 -or -not $lid) { $p.State = 'unchecked' }
+      elseif ($rids -ccontains $lid) { $p.State = 'current' }
       else { $p.State = 'outdated' }
     }
     Write-LlmLine ('  {0,-30} {1,6} GB  {2,-5}  {3,-13}  {4}' -f $p.Tag, $p.Size, $p.Arch, $p.State, $p.Roles)
