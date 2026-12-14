@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.5.0
+llmstack-windows.ps1  v1.5.1
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -970,7 +970,7 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
 # (independent review, 2026-12-14). Fields compare case-sensitively, as bash
 # does.
 function Get-LlmFittingPending($Sys) {
-  $seen = @{}; $fits = @()
+  $seen = New-Object Collections.Hashtable ([StringComparer]::Ordinal); $fits = @()
   $all = @(Get-LlmCatalogLines); $live = @(Get-LlmCatalogTags)
   foreach ($l in @($all | Where-Object { $_ -match '^# REVIEW:' })) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
@@ -978,7 +978,7 @@ function Get-LlmFittingPending($Sys) {
     $t = $f[1].Trim()
     if (-not $t -or $seen.ContainsKey($t) -or (Get-LlmAdoptRefusal $t $all $live)) { continue }
     $s = $f[2].Trim(); $m = $f[0].Trim(); $a = $f[3].Trim(); $ro = $f[4].Trim()
-    $filled = ($m -match '^\d+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^\d+(\.\d+)?$')
+    $filled = ($m -match '^[0-9]+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^[0-9]+(\.[0-9]+)?$')
     if (-not $filled) { continue }
     $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
     $capOk = ($a -cne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
@@ -1006,7 +1006,7 @@ function Get-LlmPendingMisfits($Sys) {
     $filled = $false; $s = ''; $m = ''; $a = ''
     if ($f.Count -ge 5) {
       $s = $f[2].Trim(); $m = $f[0].Trim(); $a = $f[3].Trim(); $ro = $f[4].Trim()
-      $filled = ($m -match '^\d+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^\d+(\.\d+)?$')
+      $filled = ($m -match '^[0-9]+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^[0-9]+(\.[0-9]+)?$')
     }
     if (-not $filled) { $bad[$t] = $true }
     if ($gate.ContainsKey($t)) { continue }
@@ -1057,11 +1057,11 @@ function Write-LlmPendingSuggestions($Sys) {
   $tags = @(); $own = 0
   foreach ($l in $rev) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
-    if ($f.Count -lt 3) { continue }
+    if ($f.Count -lt 2) { continue }
     $t = $f[1].Trim()
-    if (-not $t -or $tags -contains $t) { continue }
+    if (-not $t -or $tags -ccontains $t) { continue }
     $tags += $t
-    if ($fams -contains (Get-LlmTagFamily $t)) { $own++ }
+    if ($fams -ccontains (Get-LlmTagFamily $t)) { $own++ }
   }
   $fits = @(Get-LlmFittingPending $Sys | ForEach-Object { "$($_.Tag) ($($_.Size) GB)" })
   Write-LlmLine ''

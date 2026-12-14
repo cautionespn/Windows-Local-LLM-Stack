@@ -1268,6 +1268,18 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $out | Should -Match '(?m)^7 suggested model'
     $out | Should -Match "(?m)^  None of them fits this machine: 2 can't be adopted, 1 is not filled in, 2 need more memory, 1 is over the model budget, 1 is dense and over the dense cap\.\s*$"
     $out | Should -Not -Match 'To adopt'
+    # Independent review: refused before unfilled, budget before the dense cap, the first line decides, a build is refused.
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '4|granite4.2:3b|2.2|dense|light|yes|x',
+      '# REVIEW: REVIEW|granite4.2:3b|2.2|dense|REVIEW|yes|x', '# REVIEW: 128|x:9b-int8|5.0|moe|daily|yes|x', '# REVIEW: 64|bigd:60b|60.0|dense|daily|yes|x',
+      '# REVIEW: 128|tworow:70b|50.0|moe|daily|yes|x', '# REVIEW: 64|tworow:70b|50.0|moe|vision|yes|x', '# REVIEW: 64|overb:70b|50.0|moe|daily|yes|x')
+    $out = Get-Out { Show-LlmRecommendations }
+    $out | Should -Match '(?m)^5 suggested model'
+    $out | Should -Match "(?m)^  None of them fits this machine: 2 can't be adopted, 1 needs more memory, 2 are over the model budget\.\s*$"
+    # The count and the reasons agree on short lines and on tags that differ only in case.
+    Set-Catalog @('4|granite4.2:3b|2.2|dense|light|yes|x', '# REVIEW: 8|a:1b', '# REVIEW: 128|b:1b|1.0|moe|daily|yes|x', '# REVIEW: 128|Foo:1b|1.0|moe|daily|yes|x', '# REVIEW: 128|foo:1b|1.0|moe|daily|yes|x')
+    $out = Get-Out { Show-LlmRecommendations }
+    $out | Should -Match '(?m)^4 suggested model'
+    $out | Should -Match '(?m)^  None of them fits this machine: 1 is not filled in, 3 need more memory\.\s*$'
     Set-Catalog @('4|granite4.2:3b|2.2|dense|light|yes|x', '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x')
     Get-Out { Show-LlmRecommendations } | Should -Match '(?m)^  None of them fits this machine: 1 needs more memory\.\s*$'
     Set-Catalog @('4|granite4.2:3b|2.2|dense|light|yes|x', '# REVIEW: 64|densey:27b|17.8|dense|daily|yes|x', '# REVIEW: 64|densey:30b|19.9|dense|daily|yes|x')
