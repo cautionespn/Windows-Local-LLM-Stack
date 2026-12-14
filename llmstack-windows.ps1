@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.5.0
+llmstack-windows.ps1  v1.5.1
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -93,7 +93,7 @@ if ($PSBoundParameters.ContainsKey('WebUIPort')) { $Script:Opt.WebUIPort = $WebU
 # Constants
 # ---------------------------------------------------------------------------
 $Script:ScriptName = 'llmstack-windows.ps1'
-$Script:ScriptVersion = '1.5.0'
+$Script:ScriptVersion = '1.5.1'
 $Script:CatalogDate = '2026-09-30'
 # Shared with the macOS and Ubuntu repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -970,7 +970,8 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
 # (independent review, 2026-12-14). Fields compare case-sensitively, as bash
 # does.
 function Get-LlmFittingPending($Sys) {
-  $seen = @{}; $fits = @()
+  # A Dictionary compares keys case-sensitively (a hashtable would not).
+  $seen = New-Object 'Collections.Generic.Dictionary[string,bool]'; $fits = @()
   $all = @(Get-LlmCatalogLines); $live = @(Get-LlmCatalogTags)
   foreach ($l in @($all | Where-Object { $_ -match '^# REVIEW:' })) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
@@ -978,13 +979,69 @@ function Get-LlmFittingPending($Sys) {
     $t = $f[1].Trim()
     if (-not $t -or $seen.ContainsKey($t) -or (Get-LlmAdoptRefusal $t $all $live)) { continue }
     $s = $f[2].Trim(); $m = $f[0].Trim(); $a = $f[3].Trim(); $ro = $f[4].Trim()
-    $filled = ($m -match '^\d+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^\d+(\.\d+)?$')
+    $filled = ($m -match '^[0-9]+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^[0-9]+(\.[0-9]+)?$')
     if (-not $filled) { continue }
     $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
     $capOk = ($a -cne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
     if ($sz -le $Sys.BudgetGB -and [double]$m -le $Sys.RamGB -and $capOk) { $seen[$t] = $true; $fits += [pscustomobject]@{ Tag = $t; Size = $s; Arch = $a } }
   }
   return $fits
+}
+
+# Why no pending tag fits this machine: one reason per distinct tag, the
+# first that applies, as five counts (refused, unfilled, RAM, budget, dense
+# cap; registry block, "When none fits"). Unfilled is judged over all of a
+# tag's lines, as for "Would fit"; the gates on its first line. Tags compare
+# case-sensitively. Until 1.5.1 the report offered -Adopt here and the
+# -AdoptFitting that followed found nothing (deepthought, 2026-12-14).
+function Get-LlmPendingMisfits($Sys) {
+  $live = @(Get-LlmCatalogTags)
+  $order = New-Object Collections.Generic.List[string]
+  # Dictionaries compare keys case-sensitively (a hashtable would not).
+  $gate = New-Object 'Collections.Generic.Dictionary[string,int]'
+  $bad = New-Object 'Collections.Generic.Dictionary[string,bool]'
+  foreach ($l in @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })) {
+    $f = ($l -replace '^# REVIEW: ', '').Split('|')
+    if ($f.Count -lt 2) { continue }
+    $t = $f[1].Trim()
+    if (-not $t) { continue }
+    $filled = $false; $s = ''; $m = ''; $a = ''
+    if ($f.Count -ge 5) {
+      $s = $f[2].Trim(); $m = $f[0].Trim(); $a = $f[3].Trim(); $ro = $f[4].Trim()
+      $filled = ($m -match '^[0-9]+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^[0-9]+(\.[0-9]+)?$')
+    }
+    if (-not $filled) { $bad[$t] = $true }
+    if ($gate.ContainsKey($t)) { continue }
+    $order.Add($t)
+    if (-not $filled) { $gate[$t] = 1; continue }
+    $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
+    if ([double]$m -gt $Sys.RamGB) { $gate[$t] = 3 }
+    elseif ($sz -gt $Sys.BudgetGB) { $gate[$t] = 4 }
+    elseif ($a -ceq 'dense' -and $null -ne $Sys.DenseCapGB -and $sz -gt $Sys.DenseCapGB) { $gate[$t] = 5 }
+    else { $gate[$t] = 1 }
+  }
+  $c = @(0, 0, 0, 0, 0, 0)
+  foreach ($t in $order) {
+    if ((Get-LlmTagRefusal $t) -or ($live -ccontains $t)) { $w = 1 }
+    elseif ($bad.ContainsKey($t)) { $w = 2 }
+    else { $w = [int]$gate[$t] }
+    $c[$w]++
+  }
+  return @($c[1], $c[2], $c[3], $c[4], $c[5])
+}
+
+# The reasons of Get-LlmPendingMisfits as text: "2 need more memory, 1 is
+# dense and over the dense cap", in the counts' order, singular for 1.
+function Get-LlmMisfitReasons($Sys) {
+  $c = @(Get-LlmPendingMisfits $Sys)
+  $one = @("can't be adopted", 'is not filled in', 'needs more memory', 'is over the model budget', 'is dense and over the dense cap')
+  $many = @("can't be adopted", 'are not filled in', 'need more memory', 'are over the model budget', 'are dense and over the dense cap')
+  $parts = @()
+  for ($i = 0; $i -lt 5; $i++) {
+    if ($c[$i] -eq 1) { $parts += "1 $($one[$i])" }
+    elseif ($c[$i] -gt 1) { $parts += "$($c[$i]) $($many[$i])" }
+  }
+  return ($parts -join ', ')
 }
 
 # Pending suggestions: -Recommend and -SyncModels print how many tags wait as
@@ -1002,18 +1059,24 @@ function Write-LlmPendingSuggestions($Sys) {
   $tags = @(); $own = 0
   foreach ($l in $rev) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
-    if ($f.Count -lt 3) { continue }
+    if ($f.Count -lt 2) { continue }
     $t = $f[1].Trim()
-    if (-not $t -or $tags -contains $t) { continue }
+    if (-not $t -or $tags -ccontains $t) { continue }
     $tags += $t
-    if ($fams -contains (Get-LlmTagFamily $t)) { $own++ }
+    if ($fams -ccontains (Get-LlmTagFamily $t)) { $own++ }
   }
   $fits = @(Get-LlmFittingPending $Sys | ForEach-Object { "$($_.Tag) ($($_.Size) GB)" })
   Write-LlmLine ''
   Write-LlmLine "$($tags.Count) suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed."
-  if ($fits.Count -gt 0) { Write-LlmLine "  Would fit this machine: $($fits -join ', ')" }
+  if ($fits.Count -eq 0) {
+    # Nothing fits: an adopt hint would only add rows never picked here.
+    Write-LlmLine "  None of them fits this machine: $(Get-LlmMisfitReasons $Sys)."
+    Write-LlmLine '  Nothing to do: they stay in the catalogue as comments.'
+    return
+  }
+  Write-LlmLine "  Would fit this machine: $($fits -join ', ')"
   Write-LlmLine "  To adopt one: run .\$($Script:ScriptName) -Adopt <tag>, or delete the leading `"# REVIEW: `" from its rows in $($Script:CatalogPath)."
-  if ($fits.Count -gt 0) { Write-LlmLine "  To adopt every one that would fit: run .\$($Script:ScriptName) -AdoptFitting." }
+  Write-LlmLine "  To adopt every one that would fit: run .\$($Script:ScriptName) -AdoptFitting."
   if ($own -gt 0) { Write-LlmLine "  $own of them are from families already in your catalogue: .\$($Script:ScriptName) -RefreshCatalogApply -AcceptNew adopts those." }
 }
 

@@ -370,6 +370,9 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 
 ## Changelog
 
+### v1.5.1
+- When no waiting suggestion fits this machine, the waiting-suggestions message says so and why (needs more memory, over the model budget, dense and over the dense cap, not filled in, or can't be adopted), and no longer suggests `-Adopt`.
+
 ### v1.5.0
 - **`-AdoptFitting`** adopts every waiting suggestion that could be picked on this PC in one confirmed step. Tags `-Adopt` would refuse are left as they are.
 - **Both adopt modes print which picks changed**, role by role.
