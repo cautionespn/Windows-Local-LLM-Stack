@@ -108,7 +108,7 @@ BeforeEach {
   # "manifest:<tag>:v1" gguf and ":mlx"), an empty list for $Script:EmptyLists,
   # when Ollama's list type is accepted; otherwise "manifest:<tag>:v1".
   Mock Invoke-LlmNative -ParameterFilter { $Exe -eq 'curl.exe' -and (($Arguments -join ' ') -match '/v2/library/[^/]+/manifests/') } {
-    param([string]$Exe, [string[]]$Arguments)
+    param([string[]]$Arguments)
     if ($Script:RegDown) { return [pscustomobject]@{ Code = 7; Output = @() } }
     $a = @($Arguments); $acc = ''; $path = ''; $url = ''
     for ($k = 0; $k -lt $a.Count; $k++) {
