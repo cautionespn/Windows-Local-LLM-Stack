@@ -1023,6 +1023,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $small = Get-Out { Show-LlmRecommendations }
     $small | Should -Match '6 suggested model'
     $small | Should -Not -Match 'Would fit this machine'
+    $small | Should -Not -Match 'AdoptFitting'
   }
   It '-SyncModels reports pending suggestions, also when nothing fits' {
     [void](Get-Out { Show-LlmRecommendations })
@@ -1170,7 +1171,10 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
     Set-Answers @('y')
     $o = Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b', 'flint:40b-a2b,kev:4b-q4_K_M') }
-    $o | Should -Match 'Run \.\\llmstack-windows\.ps1 -Recommend to see the picks, then -SyncModels to pull\.'
+    $o | Should -Match '(?m)^Picks on this machine:'
+    $o | Should -Match '(?m)^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b\s*$'
+    $o | Should -Match '(?m)^  light: +granite4\.2:3b \(unchanged\)\s*$'
+    $o | Should -Match 'Run \.\\llmstack-windows\.ps1 -SyncModels to pull the new picks\.'
     $c = @(Get-Content $Script:CatalogPath); $d = Get-Date -Format 'yyyy-MM-dd'
     $c | Should -Contain "# --- Adopted by -Adopt on $d ---"
     foreach ($r in @('daily', 'vision', 'reasoning')) { $c | Should -Contain "48|qwen4:35b-a3b|37.0|moe|$r|yes|$g" }
@@ -1245,6 +1249,53 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $out | Should -Not -Match 'bigdense'
     $out | Should -Not -Match 'Would fit this machine: .*qwen3\.6:27b'
     $out | Should -Not -Match 'To adopt them'
+    $out | Should -Match 'To adopt every one that would fit: run \.\\llmstack-windows\.ps1 -AdoptFitting\.'
+  }
+  It '-AdoptFitting adopts exactly what fits and -Adopt would take, and prints pick changes (1.5.0)' {
+    $g = 'Auto-added 2026-12-14 by -RefreshCatalog (arch from tag; tools). Edit freely.'
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '4|granite4.2:3b|2.2|dense|light|yes|light', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept',
+      "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g",
+      "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g", '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x',
+      "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g", "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g",
+      "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g", "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g",
+      "# REVIEW: 16|part:9b-a1b|6.0|moe|daily|yes|$g", '# REVIEW: REVIEW|part:9b-a1b|6.0|moe|vision|yes|x', "# REVIEW: 16|caps:9b-a1b|6.0|MoE|daily|yes|$g")
+    $before = [IO.File]::ReadAllText($Script:CatalogPath)
+    Set-Answers @('n')
+    $o = Get-Out { Invoke-LlmAdoptFitting }
+    $o | Should -Not -Match 'THROWN'
+    $o | Should -Match '(?m)^These 2 model\(s\) fit this machine:'
+    $o | Should -Match '(?m)^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)'
+    $o | Should -Match '(?m)^  small:8b-a1b \(5\.0 GB, moe, coding\)'
+    $o | Should -Not -Match 'bigdense|unfilled|kimi|huge|part:9b|caps:9b|(?m)^  qwen3\.6:35b-a3b \('
+    (Get-Out { Show-LlmRecommendations }) -split "`n" | Where-Object { $_ -match 'Would fit this machine' } | Should -Not -Match 'part:9b|caps:9b|qwen3\.6:35b-a3b'
+    [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
+    Set-Answers @('y')
+    $o = Get-Out { Invoke-LlmAdoptFitting }
+    $c = @(Get-Content $Script:CatalogPath); $d = Get-Date -Format 'yyyy-MM-dd'
+    $c | Should -Contain "# --- Adopted by -AdoptFitting on $d ---"
+    foreach ($r in @('daily', 'vision', 'reasoning')) { $c | Should -Contain "48|qwen4:35b-a3b|37.0|moe|$r|yes|$g" }
+    $c | Should -Contain "8|small:8b-a1b|5.0|moe|coding|yes|$g"
+    foreach ($t in @('bigdense:27b', 'unfilled:9b', 'kimi-k3:cloud', 'huge:200b-a10b')) { @($c | Where-Object { $_ -like "# REVIEW: *|$t|*" }).Count | Should -BeGreaterThan 0 }
+    $o | Should -Match '(?m)^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b\s*$'
+    $o | Should -Match '(?m)^  coding: +\(none\) -> small:8b-a1b\s*$'
+    $o | Should -Match '(?m)^  light: +granite4\.2:3b \(unchanged\)\s*$'
+    $o | Should -Match 'Run \.\\llmstack-windows\.ps1 -SyncModels to pull the new picks\.'
+    $c | Should -Contain "# Last-Updated: $d"
+    @(Get-ChildItem $Script:DataRoot -Filter 'models.catalog.backup-*').Count | Should -BeGreaterThan 0
+    (Get-Out { Show-LlmRecommendations }) -split "`n" | Where-Object { $_ -match 'Would fit this machine' } | Should -Not -Match 'kimi'
+    $after = [IO.File]::ReadAllText($Script:CatalogPath)
+    Set-Answers @('y')
+    Get-Out { Invoke-LlmAdoptFitting } | Should -Match 'No pending suggestion fits this machine; nothing to adopt\.'
+    [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $after
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: 16|tiny:3b|2.0|dense|light|yes|$g`n")
+    Set-Answers @('y')
+    Get-Out { Invoke-LlmAdopt @('tiny:3b') } | Should -Match '(?m)^No pick changed\.'
+  }
+  It '-AdoptFitting is a mode of its own' {
+    $Script:Opt.AdoptFitting = $true; $Script:Opt.Recommend = $true
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
+    $Script:Opt.Recommend = $false; $Script:Opt.Adopt = @('x:1b')
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
   }
 }
 
