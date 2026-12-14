@@ -137,7 +137,8 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-CheckModels` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
 | `-RefreshCatalog` | Write `models.catalog.proposed` for review; never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `-Discover` to also scan the 60 newest library families. |
 | `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. Add `-AcceptNew` to add the new models of your own families as live rows. When nothing would change, it only offers to mark the catalogue as reviewed today. |
-| `-Adopt TAG[,TAG...]` | Make waiting suggestions live so they can be picked, by name. The way to adopt a model found by `-Discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. |
+| `-Adopt TAG[,TAG...]` | Make waiting suggestions live so they can be picked, by name. The way to adopt a model found by `-Discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. Prints which picks changed. |
+| `-AdoptFitting` | Adopt every waiting suggestion that could be picked on this PC (the "Would fit" list) in one step, after one diff and one question; prints which picks changed. |
 | `-Start`, `-Stop` | Start or stop the services (what `llmstart` and `llmstop` run). |
 | `-Version`, `-Help` | |
 
@@ -368,6 +369,12 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 `PROMPT.md` is the full specification the script is built to, exported from the maintainer's spec set; don't edit it by hand. `LLMSTACK_DATA_DIR` and `LLMSTACK_PROGRAM_DIR` move the data and program folders. `LLMSTACK_ALLOW_SERVER=1` lets CI install on Windows Server.
 
 ## Changelog
+
+### v1.5.0
+- **`-AdoptFitting`** adopts every waiting suggestion that could be picked on this PC in one confirmed step. Tags `-Adopt` would refuse are left as they are.
+- **Both adopt modes print which picks changed**, role by role.
+- The waiting-suggestions message mentions `-AdoptFitting`, and "Would fit" leaves out cloud tags and builds.
+- **Verified:** Pester tests in CI with the same cases as MacOS-Local-LLM-Stack 3.11.0. **Not verified:** on a real Windows PC.
 
 ### v1.4.0
 - **Builds, cloud tags and duplicates no longer become picks.** `-RefreshCatalog` now leaves out cloud tags and more quantization builds (`-int8`, `-int4`, `-iq4_NL`, `-it-qat`, `-f16`, `-fp8`), and skips another build of a model you already have. On a real 64 GB catalogue, `-AcceptNew` had added builds such as `qwen3.5:35b-a3b-int8`, which then outranked `qwen3.6:35b-a3b` on size alone.
