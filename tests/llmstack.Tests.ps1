@@ -1024,6 +1024,11 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $small | Should -Match '6 suggested model'
     $small | Should -Not -Match 'Would fit this machine'
     $small | Should -Not -Match 'AdoptFitting'
+    # 1.5.1: with nothing fitting, the report says why and offers no adopt hint (deepthought, 2026-12-14).
+    $small | Should -Match '(?m)^  None of them fits this machine: 4 are not filled in, 2 need more memory\.\s*$'
+    $small | Should -Match '(?m)^  Nothing to do: they stay in the catalogue as comments\.\s*$'
+    $small | Should -Not -Match 'To adopt one'
+    $small | Should -Not -Match 'AcceptNew'
   }
   It '-SyncModels reports pending suggestions, also when nothing fits' {
     [void](Get-Out { Show-LlmRecommendations })
@@ -1037,6 +1042,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $nofit = Get-Out { Invoke-LlmSync }
     $nofit | Should -Match 'Nothing in the catalogue fits this machine'
     $nofit | Should -Match '1 suggested model'
+    $nofit | Should -Match '(?m)^  None of them fits this machine: 1 is not filled in\.\s*$'
   }
 }
 
@@ -1250,6 +1256,22 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $out | Should -Not -Match 'Would fit this machine: .*qwen3\.6:27b'
     $out | Should -Not -Match 'To adopt them'
     $out | Should -Match 'To adopt every one that would fit: run \.\\llmstack-windows\.ps1 -AdoptFitting\.'
+  }
+  It 'says why nothing fits, with every reason and singular forms, and offers no adopt hint (1.5.1)' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '4|granite4.2:3b|2.2|dense|light|yes|x',
+      '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x', '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|vision|yes|x',
+      '# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|x', '# REVIEW: 64|overbudget:70b|63.5|moe|daily|yes|x',
+      '# REVIEW: 64|densey:27b|17.8|dense|daily|yes|x', '# REVIEW: 128|granite4.2:3b|2.2|dense|daily|yes|x',
+      '# REVIEW: 64|cloudy:1t-cloud|1.0|moe|daily|yes|x', '# REVIEW: 32|half:27b|17.8|moe|daily|yes|x', '# REVIEW: REVIEW|half:27b|17.8|moe|REVIEW|yes|x')
+    $out = Get-Out { Show-LlmRecommendations }
+    $out | Should -Not -Match 'THROWN'
+    $out | Should -Match '(?m)^7 suggested model'
+    $out | Should -Match "(?m)^  None of them fits this machine: 2 can't be adopted, 1 is not filled in, 2 need more memory, 1 is over the model budget, 1 is dense and over the dense cap\.\s*$"
+    $out | Should -Not -Match 'To adopt'
+    Set-Catalog @('4|granite4.2:3b|2.2|dense|light|yes|x', '# REVIEW: 128|nemotron-3.5-super:120b-a12b|90.2|moe|daily|yes|x')
+    Get-Out { Show-LlmRecommendations } | Should -Match '(?m)^  None of them fits this machine: 1 needs more memory\.\s*$'
+    Set-Catalog @('4|granite4.2:3b|2.2|dense|light|yes|x', '# REVIEW: 64|densey:27b|17.8|dense|daily|yes|x', '# REVIEW: 64|densey:30b|19.9|dense|daily|yes|x')
+    Get-Out { Show-LlmRecommendations } | Should -Match '(?m)^  None of them fits this machine: 2 are dense and over the dense cap\.\s*$'
   }
   It '-AdoptFitting adopts exactly what fits and -Adopt would take, and prints pick changes (1.5.0)' {
     $g = 'Auto-added 2026-12-14 by -RefreshCatalog (arch from tag; tools). Edit freely.'

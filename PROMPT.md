@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 30 — Rebuild spec: Windows-Local-LLM-Stack (`llmstack-windows.ps1` v1.5.0)
+# 30 — Rebuild spec: Windows-Local-LLM-Stack (`llmstack-windows.ps1` v1.5.1)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -38,7 +38,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/Windows-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 1.5.0 (2026-12-14), tag `1.5.0` |
+| Current version | 1.5.1 (2026-12-14), tag `1.5.1` |
 | Catalogue generation | 3.4.0 |
 | Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 94 Pester tests on 5.1 and 7 |
 | Not verified | local SearXNG in Docker Desktop and the Docker Desktop install (hosted Windows runners cannot run Linux containers), real GPU hardware, Windows 11 x64 (no hosted runner) |
@@ -517,9 +517,25 @@ Roles are listed in the usual order; a role with no pick shows `(none)`, so `(no
   <k> of them are from families already in your catalogue: <script> --refresh-catalog-apply --accept-new adopts those.
 ```
 
+When none of them fits, the three lines after the count are replaced by:
+
+```
+<n> suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
+  None of them fits this machine: <reasons>.
+  Nothing to do: they stay in the catalogue as comments.
+```
+
 - `<n>` counts distinct tags, not lines (one tag can have a line per role).
 - "Would fit" lists distinct tags, in catalogue order, with a line whose SIZE and MIN_RAM are numeric, whose ARCH is `moe` or `dense` and ROLE is not `REVIEW` (the fields `--adopt` needs), whose SIZE is within the budget and MIN_RAM at most the system RAM, and, when the ARCH is `dense` and the platform has a dense cap, whose SIZE is within that cap. Those are the gates a pick must pass, so a tag listed there could be picked once adopted. Any tag `--adopt` would refuse is left out too (hosted, a build, already live, or with any unfilled line), so "Would fit" and `--adopt-fitting` always name the same tags (independent review, 2026-12-14). Fields are compared case-sensitively, as written in the catalogue. The line is omitted when none fits.
 - The `--adopt-fitting` line is printed only when the "Would fit" line is.
+- **When none fits**, the `--adopt <tag>`, `--adopt-fitting` and `<k>` lines are left out, because following any of them would add rows that are never picked here. Before macOS 3.11.1 and Ubuntu and Windows 1.5.1 the report still offered `--adopt`, and the `--adopt-fitting` that followed found nothing (deepthought, 2026-12-14). `<reasons>` gives each pending tag one reason, the first of these that applies, counted and joined by `, ` in this order:
+  1. `can't be adopted`: hosted, a build, or already live (the refusals of `--adopt` other than unfilled);
+  2. `is not filled in` / `are not filled in`: any of its lines has an unfilled field, as for "Would fit";
+  3. `needs more memory` / `need more memory`: its first line's MIN_RAM is above the system RAM;
+  4. `is over the model budget` / `are over the model budget`: its first line's SIZE is above the budget;
+  5. `is dense and over the dense cap` / `are dense and over the dense cap`: its first line is dense and its SIZE is above the dense cap.
+
+  The singular form follows a count of 1: `None of them fits this machine: 2 need more memory, 1 is dense and over the dense cap.` A tag that passes all five (none can, while "Would fit" is empty) counts as `can't be adopted`. "First line" means in catalogue order.
 - `<k>` counts the distinct pending tags whose family has a live row. That line is printed only when `<k>` is above 0. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 the report offered `--accept-new` for every suggestion, though by design it never adopts a `--discover` find, so following it changed nothing (deepthought, 2026-12-14).
 - `<script>` is the script's name as invoked (`$SCRIPT_NAME`; on Windows `.\llmstack-windows.ps1`, with `-Adopt <tag>`, `-AdoptFitting` and `-RefreshCatalogApply -AcceptNew`).
 - Nothing is printed when there are no `# REVIEW:` lines. This is the only place these suggestions surface; before it, a confirmed apply added them and nothing said so (deepthought, 2026-11-28, LLM-016).
@@ -805,6 +821,7 @@ Job timeouts: lint 10 min, unit 15, catalogue 5, end-to-end 75. The sync and uni
 
 - **1.2.0 additions:** `Install-LlmWebUIPackages` passes `open-webui!=0.13.5` to uv; the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, aliases of kept and pending suggestions on a second refresh, a latest-only page, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
 
+- **1.5.1 additions:** the macOS 3.11.1 cases for the report when no pending tag fits.
 - **1.5.0 additions:** the macOS 3.11.0 cases for `-AdoptFitting` and the pick changes.
 - **1.4.0 additions:** the refresh cases of macOS 3.10.0 (re-vetting of generated rows and pending lines, the wider build filter, hosted tags, model keys, the coding rule, `-Adopt` including its all-or-nothing refusal, the empty-diff apply, and the report's dense cap and hint), with pages through the `Get-LlmWebPage` mock and answers through the `Read-LlmAnswer` mock.
 - **1.3.0 additions:** the refresh cases of macOS 3.9.0 (filled fields, the MIN_RAM rule against the built-in rows, `-AcceptNew`), with the family and tag pages served through the `Get-LlmWebPage` mock.
@@ -815,6 +832,7 @@ Total: 94 tests (91 in 1.2.0, 83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1
 
 | Version | Change |
 |---|---|
+| 1.5.1 (2026-12-14) | When no pending suggestion fits this machine, the report says so and why, and no longer suggests `-Adopt` |
 | 1.5.0 (2026-12-14) | `-AdoptFitting` adopts every pending suggestion that could be picked on this machine in one confirmed step; `-Adopt` and `-AdoptFitting` print which picks changed; the pending report mentions `-AdoptFitting` |
 | 1.4.0 (2026-12-14) | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `-Adopt <tag>` makes named suggestions live (the way a `-Discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |
 | 1.3.0 (2026-11-28) | Suggestions arrive complete (MIN_RAM, ARCH, ROLE and NOTES filled in by the program); `-AcceptNew` adds new models from the catalogue's own families as live rows in one confirmed apply |
