@@ -970,7 +970,8 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
 # (independent review, 2026-12-14). Fields compare case-sensitively, as bash
 # does.
 function Get-LlmFittingPending($Sys) {
-  $seen = New-Object Collections.Hashtable ([StringComparer]::Ordinal); $fits = @()
+  # A Dictionary compares keys case-sensitively (a hashtable would not).
+  $seen = New-Object 'Collections.Generic.Dictionary[string,bool]'; $fits = @()
   $all = @(Get-LlmCatalogLines); $live = @(Get-LlmCatalogTags)
   foreach ($l in @($all | Where-Object { $_ -match '^# REVIEW:' })) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
@@ -996,8 +997,9 @@ function Get-LlmFittingPending($Sys) {
 function Get-LlmPendingMisfits($Sys) {
   $live = @(Get-LlmCatalogTags)
   $order = New-Object Collections.Generic.List[string]
-  $gate = New-Object Collections.Hashtable ([StringComparer]::Ordinal)
-  $bad = New-Object Collections.Hashtable ([StringComparer]::Ordinal)
+  # Dictionaries compare keys case-sensitively (a hashtable would not).
+  $gate = New-Object 'Collections.Generic.Dictionary[string,int]'
+  $bad = New-Object 'Collections.Generic.Dictionary[string,bool]'
   foreach ($l in @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
     if ($f.Count -lt 2) { continue }
