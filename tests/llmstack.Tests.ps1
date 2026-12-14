@@ -1023,6 +1023,7 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $small = Get-Out { Show-LlmRecommendations }
     $small | Should -Match '6 suggested model'
     $small | Should -Not -Match 'Would fit this machine'
+    $small | Should -Not -Match 'AdoptFitting'
   }
   It '-SyncModels reports pending suggestions, also when nothing fits' {
     [void](Get-Out { Show-LlmRecommendations })
@@ -1256,7 +1257,8 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
       "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g",
       "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g", '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x',
       "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g", "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g",
-      "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g", "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g")
+      "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g", "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g",
+      "# REVIEW: 16|part:9b-a1b|6.0|moe|daily|yes|$g", '# REVIEW: REVIEW|part:9b-a1b|6.0|moe|vision|yes|x', "# REVIEW: 16|caps:9b-a1b|6.0|MoE|daily|yes|$g")
     $before = [IO.File]::ReadAllText($Script:CatalogPath)
     Set-Answers @('n')
     $o = Get-Out { Invoke-LlmAdoptFitting }
@@ -1264,7 +1266,8 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $o | Should -Match '(?m)^These 2 model\(s\) fit this machine:'
     $o | Should -Match '(?m)^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)'
     $o | Should -Match '(?m)^  small:8b-a1b \(5\.0 GB, moe, coding\)'
-    $o | Should -Not -Match 'bigdense|unfilled|kimi|huge|(?m)^  qwen3\.6:35b-a3b \('
+    $o | Should -Not -Match 'bigdense|unfilled|kimi|huge|part:9b|caps:9b|(?m)^  qwen3\.6:35b-a3b \('
+    (Get-Out { Show-LlmRecommendations }) -split "`n" | Where-Object { $_ -match 'Would fit this machine' } | Should -Not -Match 'part:9b|caps:9b|qwen3\.6:35b-a3b'
     [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
     Set-Answers @('y')
     $o = Get-Out { Invoke-LlmAdoptFitting }
@@ -1277,6 +1280,8 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $o | Should -Match '(?m)^  coding: +\(none\) -> small:8b-a1b\s*$'
     $o | Should -Match '(?m)^  light: +granite4\.2:3b \(unchanged\)\s*$'
     $o | Should -Match 'Run \.\\llmstack-windows\.ps1 -SyncModels to pull the new picks\.'
+    $c | Should -Contain "# Last-Updated: $d"
+    @(Get-ChildItem $Script:DataRoot -Filter 'models.catalog.backup-*').Count | Should -BeGreaterThan 0
     (Get-Out { Show-LlmRecommendations }) -split "`n" | Where-Object { $_ -match 'Would fit this machine' } | Should -Not -Match 'kimi'
     $after = [IO.File]::ReadAllText($Script:CatalogPath)
     Set-Answers @('y')
@@ -1288,6 +1293,8 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
   }
   It '-AdoptFitting is a mode of its own' {
     $Script:Opt.AdoptFitting = $true; $Script:Opt.Recommend = $true
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
+    $Script:Opt.Recommend = $false; $Script:Opt.Adopt = @('x:1b')
     { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
   }
 }

@@ -964,21 +964,24 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
 }
 
 # Distinct pending tags with a line that passes a pick's gates on this
-# machine, in catalogue order (Tag, Size, Arch). Only lines -Adopt would
-# take (every field filled) count, and a hosted tag or a build is left out.
-# Feeds the report's "Would fit" and -AdoptFitting.
+# machine and that -Adopt would accept (no hosted tag, build, live tag or
+# unfilled line), in catalogue order (Tag, Size, Arch). Feeds the report's
+# "Would fit" and -AdoptFitting, so both always name the same tags
+# (independent review, 2026-12-14). Fields compare case-sensitively, as bash
+# does.
 function Get-LlmFittingPending($Sys) {
   $seen = @{}; $fits = @()
-  foreach ($l in @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })) {
+  $all = @(Get-LlmCatalogLines); $live = @(Get-LlmCatalogTags)
+  foreach ($l in @($all | Where-Object { $_ -match '^# REVIEW:' })) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
     if ($f.Count -lt 5) { continue }
     $t = $f[1].Trim()
-    if (-not $t -or $seen.ContainsKey($t) -or (Get-LlmTagRefusal $t)) { continue }
+    if (-not $t -or $seen.ContainsKey($t) -or (Get-LlmAdoptRefusal $t $all $live)) { continue }
     $s = $f[2].Trim(); $m = $f[0].Trim(); $a = $f[3].Trim(); $ro = $f[4].Trim()
-    $filled = ($m -match '^\d+$') -and ($a -eq 'moe' -or $a -eq 'dense') -and $ro -and $ro -ne 'REVIEW' -and ($s -match '^\d+(\.\d+)?$')
+    $filled = ($m -match '^\d+$') -and ($a -ceq 'moe' -or $a -ceq 'dense') -and $ro -and $ro -cne 'REVIEW' -and ($s -match '^\d+(\.\d+)?$')
     if (-not $filled) { continue }
     $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
-    $capOk = ($a -ne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
+    $capOk = ($a -cne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
     if ($sz -le $Sys.BudgetGB -and [double]$m -le $Sys.RamGB -and $capOk) { $seen[$t] = $true; $fits += [pscustomobject]@{ Tag = $t; Size = $s; Arch = $a } }
   }
   return $fits
@@ -1209,13 +1212,13 @@ function Invoke-LlmCatalogApply([switch]$DoDiscover) {
 # $Live its live tags.
 function Get-LlmAdoptRefusal([string]$T, [string[]]$Lines, [string[]]$Live) {
   $mine = @($Lines | Where-Object { $_.StartsWith('# REVIEW: ') -and ($_.Split('|').Count -gt 1) -and $_.Split('|')[1].Trim() -ceq $T })
-  if ($Live -contains $T) { return 'already in the catalogue' }
+  if ($Live -ccontains $T) { return 'already in the catalogue' }
   if ($mine.Count -eq 0) { return 'not a pending suggestion' }
   $why = Get-LlmTagRefusal $T
   if ($why) { return $why }
   foreach ($m in $mine) {
     $f = $m.Substring(10).Split('|')
-    if ($f.Count -lt 5 -or $f[0].Trim() -eq 'REVIEW' -or $f[2].Trim() -eq 'REVIEW' -or $f[3].Trim() -eq 'REVIEW' -or $f[4].Trim() -eq 'REVIEW') { return 'has unfilled fields; run -RefreshCatalog first, or edit the row by hand' }
+    if ($f.Count -lt 5 -or $f[0].Trim() -ceq 'REVIEW' -or $f[2].Trim() -ceq 'REVIEW' -or $f[3].Trim() -ceq 'REVIEW' -or $f[4].Trim() -ceq 'REVIEW') { return 'has unfilled fields; run -RefreshCatalog first, or edit the row by hand' }
   }
   return ''
 }
@@ -1304,13 +1307,11 @@ function Invoke-LlmAdoptFitting {
   $sys = Get-LlmSystem
   Initialize-LlmCatalog
   $lines = @(Get-LlmCatalogLinesNoTrail)
-  $live = @(Get-LlmCatalogTags)
   $want = @(); $list = @()
   foreach ($f in @(Get-LlmFittingPending $sys)) {
-    if (Get-LlmAdoptRefusal $f.Tag $lines $live) { continue }
     $roles = @()
     foreach ($l in $lines) {
-      if ($l.StartsWith('# REVIEW: ')) { $p = $l.Substring(10).Split('|'); if ($p.Count -ge 5 -and $p[1].Trim() -ceq $f.Tag -and $roles -notcontains $p[4].Trim()) { $roles += $p[4].Trim() } }
+      if ($l.StartsWith('# REVIEW: ')) { $p = $l.Substring(10).Split('|'); if ($p.Count -ge 5 -and $p[1].Trim() -ceq $f.Tag -and $roles -cnotcontains $p[4].Trim()) { $roles += $p[4].Trim() } }
     }
     $want += $f.Tag
     $list += "  $($f.Tag) ($($f.Size) GB, $($f.Arch), $($roles -join ', '))"
