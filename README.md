@@ -136,7 +136,8 @@ Web search settings apply on Open WebUI's **first** start. After that, **Admin P
 | `-Uninstall` | Guided teardown. Asks before removing each piece. |
 | `-CheckModels` | Check every catalogue tag against the Ollama registry and correct the VERIFIED column. |
 | `-RefreshCatalog` | Write `models.catalog.proposed` for review; never touches the live catalogue. Suggestions are the other models your families publish, read from their ollama.com tags pages. Add `-Discover` to also scan the 60 newest library families. |
-| `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. Add `-AcceptNew` to add the new models of your own families as live rows. |
+| `-RefreshCatalogApply` | As above, then apply the proposal after a backup and confirmation. Add `-AcceptNew` to add the new models of your own families as live rows. When nothing would change, it only offers to mark the catalogue as reviewed today. |
+| `-Adopt TAG[,TAG...]` | Make waiting suggestions live so they can be picked, by name. The way to adopt a model found by `-Discover`. Shows the diff and asks; if any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. |
 | `-Start`, `-Stop` | Start or stop the services (what `llmstart` and `llmstop` run). |
 | `-Version`, `-Help` | |
 
@@ -199,10 +200,11 @@ Picks come from `C:\ProgramData\llmstack\models.catalog`, a text file you can ed
 - `# Catalogue-Generation:` is shared with the macOS and Linux scripts: all three ship identical rows for a given generation. `-SyncModels` offers to replace a catalogue from an older generation, with a backup.
 - `-CheckModels`, `-RefreshCatalog` and `-RefreshCatalogApply` keep it current.
   - Dead tags are commented out in place.
-  - New models are suggested only as `# REVIEW:` comments. The registry can't list a family's tags, so they come from each family's tags page on ollama.com, one per model: `latest` and builds such as `-q4_K_M` or `-bf16` are left out, and a tag that serves the same model as one you have is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
-  - Suggestions arrive complete: SIZE from the registry manifest (rounded up); MIN_RAM as the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and up) the model fits within 72% of, the same rule that gives every built-in row; ARCH `moe` when the tag (`35b-a3b`) or the model's ollama.com page (`qwen35moe`) says so, otherwise `dense`; ROLE from the family's capabilities (a `daily` row, plus `vision` and `reasoning` rows; coder models get `coding` only; embedding models are never suggested); and NOTES saying when and why.
-  - By default each row is a `# REVIEW:` comment. `-RefreshCatalogApply -AcceptNew` adds the new models of the families already in your catalogue as live rows instead, including waiting suggestions that are still published, can be sized and aren't an alias of a model you have (any it can't accept keep their one comment); you still see the diff and confirm once. If a family's ollama.com page can't be read, nothing from that family is accepted that run. Families found by `-Discover` always stay suggestions, so an unfamiliar model can't become a pick unseen.
-  - `-Recommend` and `-SyncModels` say how many suggestions are waiting, which would fit this machine, and how to adopt them.
+  - New models are suggested only as `# REVIEW:` comments. The registry can't list a family's tags, so they come from each family's tags page on ollama.com, one per model: `latest`, cloud tags (they run on ollama.com, not on this PC) and builds such as `-q4_K_M`, `-int8`, `-iq4_NL`, `-it-qat` or `-bf16` are left out, and a tag that serves the same model as one you have, or is another build of it (`gemma4:26b-a4b` beside `gemma4:26b-a4b-it-qat`), is skipped. A family whose page can't be read falls back to probing common sizes, and the run says so.
+  - Suggestions arrive complete: SIZE from the registry manifest (rounded up); MIN_RAM as the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and up) the model fits within 72% of, the same rule that gives every built-in row; ARCH `moe` when the tag (`35b-a3b`) or the model's ollama.com page (`qwen35moe`) says so, otherwise `dense`; ROLE from the family's capabilities (a `daily` row, plus `vision` and `reasoning` rows; coding models (`coder`, `coding`, `devstral`, or a name part starting with `code`) get `coding` only; embedding models are never suggested); and NOTES saying when and why.
+  - By default each row is a `# REVIEW:` comment. `-RefreshCatalogApply -AcceptNew` adds the new models of the families already in your catalogue as live rows instead, including waiting suggestions that are still published, can be sized and aren't an alias of a model you have (any it can't accept keep their one comment); you still see the diff and confirm once. If a family's ollama.com page can't be read, nothing from that family is accepted that run. Families found by `-Discover` stay suggestions until you name them with `-Adopt <tag>`, so an unfamiliar model can't become a pick unseen.
+  - Every refresh re-checks the rows the script generated earlier (NOTES still `Auto-added ... Edit freely.`) and the waiting suggestions against these rules. A generated row that is now a cloud tag, a build, another build of a model you have, or a coding model in a non-coding role is commented out where it stands as `# REJECTED (<reason>): <row>`; a suggestion like that is dropped. A model the rules still allow comes back correctly in the same run. Rows whose NOTES you have edited are never touched.
+  - `-Recommend` and `-SyncModels` list waiting suggestions and which would fit this PC by the same checks as a pick (including the dense-model speed cap), and say how to adopt them: `-Adopt <tag>`, and `-RefreshCatalogApply -AcceptNew` for those from families already in your catalogue.
   - Only a confirmed apply sets `Last-Updated`.
   - Every registry check is fail-soft: offline, nothing changes.
 
@@ -366,6 +368,15 @@ Invoke-ScriptAnalyzer -Path .\llmstack-windows.ps1 -Settings .\PSScriptAnalyzerS
 `PROMPT.md` is the full specification the script is built to, exported from the maintainer's spec set; don't edit it by hand. `LLMSTACK_DATA_DIR` and `LLMSTACK_PROGRAM_DIR` move the data and program folders. `LLMSTACK_ALLOW_SERVER=1` lets CI install on Windows Server.
 
 ## Changelog
+
+### v1.4.0
+- **Builds, cloud tags and duplicates no longer become picks.** `-RefreshCatalog` now leaves out cloud tags and more quantization builds (`-int8`, `-int4`, `-iq4_NL`, `-it-qat`, `-f16`, `-fp8`), and skips another build of a model you already have. On a real 64 GB catalogue, `-AcceptNew` had added builds such as `qwen3.5:35b-a3b-int8`, which then outranked `qwen3.6:35b-a3b` on size alone.
+- **Earlier mistakes are cleaned up.** Every refresh re-checks the rows the script generated and the waiting suggestions, and comments out the ones that now fail as `# REJECTED (<reason>)`, in the diff you confirm. Rows you have edited are left alone.
+- **Coding models get the coding role** (`qwen3.6:27b-coding`, `north-mini-code`).
+- **`-Adopt <tag>`** makes waiting suggestions live by name: the way to adopt a model found by `-Discover`, which `-AcceptNew` never does. The waiting-suggestions message now says so, and its "Would fit" list applies the dense-model speed cap.
+- **An apply with nothing to change** says so and only offers to mark the catalogue as reviewed.
+- **Verified:** Pester tests in CI with the same cases as MacOS-Local-LLM-Stack 3.10.0. **Not verified:** a real refresh on a Windows PC with this version.
+- **`PROMPT.md`** updated from the maintainer's spec.
 
 ### v1.3.0
 - **Suggestions arrive complete.** `-RefreshCatalog` now fills in MIN_RAM (from the size, by a rule that reproduces every built-in row), ARCH (from the tag or the model's ollama.com page), ROLE (from the family's capabilities; coding for coder models; embedding models skipped) and NOTES. Nothing needs hand-editing.
