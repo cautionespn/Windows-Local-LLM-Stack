@@ -1214,6 +1214,18 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $Script:Live = @('qwen3.6:35b-a3b')
     Set-Answers @('n')
     Get-Out { Invoke-LlmCatalogApply } | Should -Match 'No changes: the proposal matches your catalogue\.'
+    # Two pending builds of one model: the first in catalogue order is accepted; a padded pending line goes when accepted.
+    Set-Catalog @('# Last-Updated: 2026-01-01', '16|qwen3.6:9b|6.6|dense|daily|yes|x', '# REVIEW: 24|qwen3.6:27b|17.8|dense|daily|yes|p', '# REVIEW: 24|qwen3.6:27b-instruct|17.9|dense|daily|yes|p', '# REVIEW: 4 | qwen3.6:14b | 9.0 | dense | daily | yes | padded')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = "<a href=`"/library/qwen3.6:27b`">`n<a href=`"/library/qwen3.6:27b-instruct`">`n<a href=`"/library/qwen3.6:14b`">"
+    $Script:Live = @('qwen3.6:9b', 'qwen3.6:27b', 'qwen3.6:27b-instruct', 'qwen3.6:14b')
+    $Script:Opt.AcceptNew = $true
+    [void](Get-Out { New-LlmCatalogProposal })
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -match '^\d+\|qwen3\.6:27b\|').Count | Should -BeGreaterThan 0
+    @($p -match '^\d+\|qwen3\.6:27b-instruct\|').Count | Should -Be 0
+    @($p -match '^\d+\|qwen3\.6:14b\|').Count | Should -BeGreaterThan 0
+    @($p -match '^# REVIEW: .*qwen3\.6:14b').Count | Should -Be 0
+    $Script:Opt.AcceptNew = $false
   }
   It '-Adopt is a mode of its own' {
     $Script:Opt.Adopt = @('x:1b'); $Script:Opt.Recommend = $true
