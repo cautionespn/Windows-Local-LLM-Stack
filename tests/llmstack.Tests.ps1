@@ -880,7 +880,8 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $out = Get-Out { New-LlmCatalogProposal }
     $p = @(Get-Content "$($Script:CatalogPath).proposed")
     @($p -like '# REVIEW: 4|qwen3.6:35b-a3b|1.1|moe|daily|*').Count | Should -Be 1
-    @($p -like '# REVIEW: 4|qwen3.6:26b-a4b-it-qat|1.1|moe|daily|*').Count | Should -Be 1
+    # 1.4.0: qat is a build token, so an -it-qat tag is not a separate model.
+    @($p -like '*qwen3.6:26b-a4b-it-qat*').Count | Should -Be 0
     @($p -like '*qwen3.6:35b|*').Count | Should -Be 0
     @($p -like '*granite4.2:8b*').Count | Should -Be 0
     $out | Should -Match 'granite4\.2: 0 new candidate\(s\)'
@@ -1015,7 +1016,8 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $out = Get-Out { Show-LlmRecommendations }
     $out | Should -Match '(?m)^5 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
     $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)\s*$'
-    $out | Should -Match 'To adopt them: run \.\\llmstack-windows\.ps1 -RefreshCatalogApply -AcceptNew, or delete the leading "# REVIEW: " from a row in .*models\.catalog\.'
+    $out | Should -Match 'To adopt one: run \.\\llmstack-windows\.ps1 -Adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.'
+    $out | Should -Match '3 of them are from families already in your catalogue'
     Set-Hw -RamGB 8
     $small = Get-Out { Show-LlmRecommendations }
     $small | Should -Match '5 suggested model'
@@ -1033,6 +1035,159 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
     $nofit = Get-Out { Invoke-LlmSync }
     $nofit | Should -Match 'Nothing in the catalogue fits this machine'
     $nofit | Should -Match '1 suggested model'
+  }
+}
+
+# ===========================================================================
+# 1.4.0 (deepthought, 2026-12-14): -AcceptNew had made live rows of int8
+# builds, cloud tags, -it-qat duplicates and a -coding model with non-coding
+# roles, and the hint offered -AcceptNew for -Discover finds it never adopts.
+Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
+  It 'gives no candidate for hosted or build tags, skips other builds, and gives -coding only the coding role' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '24|gemma4:26b-a4b-it-qat|16|moe|daily|yes|hand row', '16|qwen3.6:9b|6.6|dense|daily|yes|x')
+    $Script:Pages['https://ollama.com/library/gemma4/tags'] = (@('26b-a4b', '26b-a4b-it-qat', '12b', '12b-it-qat', '31b-cloud', 'e4b-it', 'latest') | ForEach-Object { "<a href=`"/library/gemma4:$_`">" }) -join "`n"
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = (@('35b-a3b-int8', '35b-a3b-int4', '27b-iq4_NL', '27b-coding', '27b', '27b-instruct', '40b-a2b-qat-int4', '8b-f16', '8b-fp8', 'cloud') | ForEach-Object { "<a href=`"/library/qwen3.6:$_`">" }) -join "`n"
+    $caps = '<span class="bg-indigo-50">vision</span><span class="bg-indigo-50">thinking</span>'
+    $Script:Pages['https://ollama.com/library/qwen3.6'] = $caps; $Script:Pages['https://ollama.com/library/gemma4'] = $caps
+    $Script:Live = @('*')
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -match '^# REVIEW: \d+\|gemma4:12b\|').Count | Should -BeGreaterThan 0
+    @($p -match '^# REVIEW: \d+\|gemma4:e4b-it\|').Count | Should -BeGreaterThan 0
+    @($p -match 'gemma4:26b-a4b\|').Count | Should -Be 0
+    @($p -match 'gemma4:12b-it-qat|cloud|int8|int4|iq4_NL|f16|fp8').Count | Should -Be 0
+    @($p -match '^# REVIEW: \d+\|qwen3\.6:27b-instruct\|').Count | Should -BeGreaterThan 0
+    @($p -match 'qwen3\.6:27b\|').Count | Should -Be 0
+    @($p -match 'qwen3\.6:27b-coding\|').Count | Should -Be 1
+    @($p -match '^# REVIEW: \d+\|qwen3\.6:27b-coding\|[0-9.]+\|dense\|coding\|').Count | Should -Be 1
+    $out | Should -Match 'gemma4: 2 new candidate\(s\)'
+  }
+  It 'rule helpers: hosted, build (lone q4_K_M allowed), model key, coding' {
+    Test-LlmHostedTag 'kimi-k3:cloud' | Should -BeTrue
+    Test-LlmHostedTag 'clef:27b-cloud' | Should -BeTrue
+    Test-LlmHostedTag 'qwen3.6:27b' | Should -BeFalse
+    Test-LlmBuildTag 'qwen3.5:35b-a3b-int8' | Should -BeTrue
+    Test-LlmBuildTag 'gemma4:12b-it-qat' | Should -BeTrue
+    Test-LlmBuildTag 'kev:4b-q4_K_M' | Should -BeFalse
+    Test-LlmBuildTag 'x:27b-q8_0' | Should -BeTrue
+    Get-LlmModelKey 'gemma4:26b-a4b-it-qat' | Should -Be '26b-a4b'
+    Get-LlmModelKey 'qwen3.6:27b-instruct' | Should -Be '27b'
+    Test-LlmCodingModel 'qwen3.6:27b-coding' | Should -BeTrue
+    Test-LlmCodingModel 'north-mini-code-1.0:q4_K_M' | Should -BeTrue
+    Test-LlmCodingModel 'starcoder2:7b' | Should -BeTrue
+    Test-LlmCodingModel 'qwen3.6:27b' | Should -BeFalse
+  }
+  It 're-vets generated rows and pending lines, spares edited rows, re-adds the coding model, and is idempotent' {
+    $g = 'Auto-added 2026-11-28 by -RefreshCatalog (arch from tag; vision, thinking). Edit freely.'
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0',
+      '24|gemma4:26b-a4b-it-qat|16|moe|daily|yes|hand row', '32|qwen3.6:35b-a3b|23|moe|daily|yes|hand row',
+      '# --- Added by -AcceptNew on 2026-11-28: generated rows, edit freely ---',
+      "4|gemma4:31b-cloud|0.1|dense|daily|yes|$g", "64|qwen3.5:35b-a3b-int8|37.8|moe|daily|yes|$g",
+      "32|gemma4:26b-a4b|18.8|moe|daily|yes|$g", "16|gemma4:12b-it-qat|7.2|dense|daily|yes|$g", "16|gemma4:12b|7.6|dense|daily|yes|$g",
+      "32|qwen3.6:27b-coding|17.8|dense|daily|yes|$g", "32|qwen3.6:27b-coding|17.8|dense|vision|yes|$g",
+      '24|qwen3.5:27b-int4|16.1|dense|daily|yes|my own notes',
+      "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g", "# REVIEW: 32|flint:40b-a2b-qat-int4|22.6|moe|daily|yes|$g",
+      "# REVIEW: 48|flint:40b-a2b|22.9|moe|daily|yes|$g", "# REVIEW: 32|north-mini-code-1.0:q4_K_M|18.6|dense|daily|yes|$g",
+      "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g", "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g")
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = "<a href=`"/library/qwen3.6:27b-coding`">`n<a href=`"/library/qwen3.6:35b-a3b`">"
+    $Script:Pages['https://ollama.com/library/qwen3.6'] = '<span class="bg-indigo-50">vision</span><span class="bg-indigo-50">thinking</span>'
+    foreach ($f in @('gemma4', 'qwen3.5')) { $Script:Pages["https://ollama.com/library/$f/tags"] = "<a href=`"/library/${f}:latest`">"; $Script:Pages["https://ollama.com/library/$f"] = ' ' }
+    $Script:Pages['https://ollama.com/library/flashy/tags'] = '<a href="/library/flashy:125b-a6b-q4_K_M">'; $Script:Pages['https://ollama.com/library/flashy'] = ' '
+    $Script:Live = @('gemma4:26b-a4b-it-qat', 'qwen3.6:35b-a3b', 'gemma4:12b', 'qwen3.5:27b-int4', 'qwen3.6:27b-coding', 'flashy:125b-a6b-q4_K_M')
+    $Script:Sizes['qwen3.6:27b-coding'] = 17769076433
+    $Script:Opt.AcceptNew = $true
+    $out = Get-Out { New-LlmCatalogProposal }
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    $p | Should -Contain "# REJECTED (hosted on ollama.com, not local): 4|gemma4:31b-cloud|0.1|dense|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (a build, not a separate model): 64|qwen3.5:35b-a3b-int8|37.8|moe|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (another build of gemma4:26b-a4b-it-qat): 32|gemma4:26b-a4b|18.8|moe|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (a build, not a separate model): 16|gemma4:12b-it-qat|7.2|dense|daily|yes|$g"
+    $p | Should -Contain "16|gemma4:12b|7.6|dense|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (role daily does not fit this model): 32|qwen3.6:27b-coding|17.8|dense|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (role vision does not fit this model): 32|qwen3.6:27b-coding|17.8|dense|vision|yes|$g"
+    $p | Should -Contain '24|qwen3.5:27b-int4|16.1|dense|daily|yes|my own notes'
+    $p | Should -Contain "# REVIEW: 48|flint:40b-a2b|22.9|moe|daily|yes|$g"
+    $p | Should -Contain "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
+    $p | Should -Contain "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
+    @($p -match 'kimi-k3|flint:40b-a2b-qat-int4|north-mini-code').Count | Should -Be 0
+    @($p -match '^32\|qwen3\.6:27b-coding\|17\.8\|dense\|coding\|yes\|Auto-added ').Count | Should -Be 1
+    @($p -match '^\d+\|qwen3\.6:27b-coding\|').Count | Should -Be 1
+    $out | Should -Match '6 generated row\(s\) rejected, 3 suggestion line\(s\) dropped\.'
+    Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
+    $out2 = Get-Out { New-LlmCatalogProposal }
+    $out2 | Should -Match '0 generated row\(s\) rejected, 0 suggestion line\(s\) dropped\.'
+    @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -like '# REJECTED*' }).Count | Should -Be 6
+    $Script:Opt.AcceptNew = $false
+    Get-Out { Show-LlmRecommendations } | Should -Match 'daily: +qwen3\.6:35b-a3b'
+  }
+  It 'an apply with nothing to change only offers to mark the catalogue reviewed' {
+    Set-Catalog @('# Last-Updated: 2026-01-01', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = '<a href="/library/qwen3.6:latest">'
+    $Script:Live = @('qwen3.6:35b-a3b')
+    Set-Answers @('n')
+    $out = Get-Out { Invoke-LlmCatalogApply }
+    $out | Should -Match 'No changes: the proposal matches your catalogue\.'
+    $out | Should -Match 'Mark the catalogue as reviewed today \(sets Last-Updated\)\?'
+    $out | Should -Not -Match 'Replace the live catalogue'
+    Get-Content $Script:CatalogPath | Should -Contain '# Last-Updated: 2026-01-01'
+    Test-Path "$($Script:CatalogPath).proposed" | Should -BeFalse
+    $Script:ProposalBuilt = $false
+    Set-Answers @('y')
+    [void](Get-Out { Invoke-LlmCatalogApply })
+    Get-Content $Script:CatalogPath | Should -Contain "# Last-Updated: $(Get-Date -Format 'yyyy-MM-dd')"
+    Get-Content $Script:CatalogPath | Should -Contain '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept'
+    @(Get-ChildItem $Script:DataRoot -Filter 'models.catalog.backup-*').Count | Should -BeGreaterThan 0
+  }
+  It '-Adopt makes named suggestions live; any refusal changes nothing' {
+    $g = 'Auto-added 2026-12-14 by -RefreshCatalog (arch from tag; vision, tools, thinking). Edit freely.'
+    Set-Catalog @('# Last-Updated: 2026-01-01', '# Catalogue-Generation: 3.4.0', '4|granite4.2:3b|2.2|dense|light|yes|light', '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept',
+      "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g", "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g",
+      "# REVIEW: 48|flint:40b-a2b|22.9|moe|daily|yes|$g", "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g", '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|old',
+      "# REVIEW: 16|gemma4:12b-it-qat|7.2|dense|daily|yes|$g", "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g", "# REVIEW: 8|kev:4b-q4_K_M|2.8|dense|daily|yes|$g")
+    $before = [IO.File]::ReadAllText($Script:CatalogPath)
+    $cases = @{ 'nope:1b' = 'not a pending suggestion'; 'kimi-k3:cloud' = 'hosted on ollama.com, not local'; 'granite4.2:8b' = 'has unfilled fields'; 'gemma4:12b-it-qat' = 'a build, not a separate model'; 'qwen3.6:35b-a3b' = 'already in the catalogue' }
+    foreach ($t in $cases.Keys) {
+      Set-Answers @('y')
+      $o = Get-Out { Invoke-LlmAdopt @($t) }
+      $o | Should -Match ([regex]::Escape("  ${t}: $($cases[$t])"))
+      [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
+    }
+    Set-Answers @('y')
+    Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b,nope:1b') } | Should -Match 'THROWN: Nothing was adopted'
+    [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
+    Set-Answers @('n')
+    Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b') } | Should -Not -Match 'THROWN'
+    [IO.File]::ReadAllText($Script:CatalogPath) | Should -Be $before
+    Set-Answers @('y')
+    $o = Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b', 'flint:40b-a2b,kev:4b-q4_K_M') }
+    $o | Should -Match 'Run \.\\llmstack-windows\.ps1 -Recommend to see the picks, then -SyncModels to pull\.'
+    $c = @(Get-Content $Script:CatalogPath); $d = Get-Date -Format 'yyyy-MM-dd'
+    $c | Should -Contain "# --- Adopted by -Adopt on $d ---"
+    foreach ($r in @('daily', 'vision', 'reasoning')) { $c | Should -Contain "48|qwen4:35b-a3b|37.0|moe|$r|yes|$g" }
+    $c | Should -Contain "48|flint:40b-a2b|22.9|moe|daily|yes|$g"
+    $c | Should -Contain "8|kev:4b-q4_K_M|2.8|dense|daily|yes|$g"
+    @($c -match '^# REVIEW: [^|]*\|(qwen4:35b-a3b|flint:40b-a2b)\|').Count | Should -Be 0
+    @($c -like '# REVIEW: 4|kimi-k3:cloud|*').Count | Should -Be 1
+    $c | Should -Contain "# Last-Updated: $d"
+    Get-Out { Show-LlmRecommendations } | Should -Match 'daily: +qwen4:35b-a3b'
+  }
+  It '-Adopt is a mode of its own' {
+    $Script:Opt.Adopt = @('x:1b'); $Script:Opt.Recommend = $true
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
+    $Script:Opt.Recommend = $false; $Script:Opt.AcceptNew = $true
+    { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*-AcceptNew works only with -RefreshCatalog*'
+  }
+  It 'the pending report names -Adopt, counts own families, and applies the dense cap' {
+    [void](Get-Out { Show-LlmRecommendations })
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x`n# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|x`n# REVIEW: 32|qwen3.6:27b|17.8|REVIEW|daily|yes|x`n")
+    $out = Get-Out { Show-LlmRecommendations }
+    $out | Should -Match 'Dense model cap'
+    $out | Should -Match '(?m)^3 suggested model'
+    $out | Should -Match 'To adopt one: run \.\\llmstack-windows\.ps1 -Adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.'
+    $out | Should -Match '(?m)^  1 of them are from families already in your catalogue: \.\\llmstack-windows\.ps1 -RefreshCatalogApply -AcceptNew adopts those\.'
+    $out | Should -Match 'Would fit this machine: .*qwen4:35b-a3b \(37\.0 GB\)'
+    $out | Should -Not -Match 'bigdense'
+    $out | Should -Not -Match 'To adopt them'
   }
 }
 

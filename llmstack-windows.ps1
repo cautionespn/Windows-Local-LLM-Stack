@@ -1,5 +1,5 @@
 <#
-llmstack-windows.ps1  v1.3.0
+llmstack-windows.ps1  v1.4.0
 
 A self-contained, private LLM stack for Windows 11.
 
@@ -49,7 +49,8 @@ param(
   [string]$OllamaVersion = '',
   [switch]$Yes,
   [switch]$Discover,
-  [switch]$AcceptNew
+  [switch]$AcceptNew,
+  [string[]]$Adopt = @()
 )
 
 # Parameters, captured once. Functions read $Script:Opt, never the
@@ -79,6 +80,7 @@ $Script:Opt = @{
   Yes = $Yes
   Discover = $Discover
   AcceptNew = $AcceptNew
+  Adopt = $Adopt
 }
 # A port is "given" when it was bound, not when it is non-zero: before
 # 1.0.1, -SearxngPort 0 was silently read as "not given".
@@ -89,7 +91,7 @@ if ($PSBoundParameters.ContainsKey('WebUIPort')) { $Script:Opt.WebUIPort = $WebU
 # Constants
 # ---------------------------------------------------------------------------
 $Script:ScriptName = 'llmstack-windows.ps1'
-$Script:ScriptVersion = '1.3.0'
+$Script:ScriptVersion = '1.4.0'
 $Script:CatalogDate = '2026-09-30'
 # Shared with the macOS and Ubuntu repositories: the MacOS-Local-LLM-Stack
 # version in which the built-in catalogue rows last changed. Keep the three
@@ -144,7 +146,15 @@ $Script:DiscoverNewest = 60
 # (2.2->4, 3.4->8, 6.6/7.6->16, 15/16->24, 18/23->32); a test checks it.
 $Script:MinRamFitPct = 72
 $Script:MinRamClasses = @(4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512)
-$Script:ReviewHeader = "# --- Suggested by -RefreshCatalog: delete '# REVIEW: ' to adopt a row, or run -RefreshCatalogApply -AcceptNew ---"
+$Script:ReviewHeader = "# --- Suggested by -RefreshCatalog: run -Adopt <tag>, or delete '# REVIEW: ' to adopt a row ---"
+# A quantization or format token in a tag. int*, iq*, f16/f32/fp8/fp32 and
+# qat were missing until 1.4.0, so qwen3.5:35b-a3b-int8 went live and
+# outranked qwen3.6:35b-a3b on size alone (deepthought, 2026-12-14).
+$Script:BuildTokenPattern = '^(?i)(q[0-9].*|iq[0-9].*|int[0-9].*|f16|f32|fp8|fp16|fp32|bf16|nvfp4|mxfp8|qat|mlx.*|mtp.*|dflash.*)$'
+# The catalogue that candidate vetting compares with. A refresh points it at
+# its own in-progress proposal (after re-vetting), so a tag whose rows were
+# all rejected counts as absent and can come back correctly.
+$Script:CatalogRefLines = $null
 
 $Script:OllamaService = 'llmstack-ollama'
 $Script:WebUIService = 'llmstack-openwebui'
@@ -444,6 +454,7 @@ function Initialize-LlmCatalog {
 }
 
 function Get-LlmCatalogLines {
+  if ($null -ne $Script:CatalogRefLines) { return @($Script:CatalogRefLines) }
   if ($Script:CatalogInMemory -or -not (Test-Path -LiteralPath $Script:CatalogPath)) {
     return @((Get-LlmDefaultCatalogText).Replace("`r`n", "`n").Split("`n"))
   }
@@ -699,17 +710,62 @@ function Get-LlmPageTags([string]$Family) {
   return $tags
 }
 
-# One tag per model, not one per build: drop latest and any tag with a build
-# token; if nothing is left, keep the tags whose only build token is a final
-# q4_K_M (families that publish only builds). Longest first, so that of two
-# aliases the more explicit name is kept.
+# The candidate rules, shared by the tag filter, re-vetting and -Adopt. Each
+# takes a whole tag (family:tag) or just the part after the colon.
+function Get-LlmTagPart([string]$Tag) { $i = $Tag.IndexOf(':'); if ($i -ge 0) { return $Tag.Substring($i + 1) }; return $Tag }
+function Get-LlmTagFamily([string]$Tag) { return $Tag.Split(':')[0] }
+# Hosted: a "cloud" token. It runs on ollama.com, not here, and its 0.1 GB
+# manifest "fits" any machine (deepthought, 2026-12-14).
+function Test-LlmHostedTag([string]$Tag) {
+  foreach ($t in (Get-LlmTagPart $Tag).Split('-')) { if ($t -ieq 'cloud') { return $true } }
+  return $false
+}
+# A build: a build token, except a lone final q4_K_M, the form the filter
+# keeps for a family that publishes only builds (re-vetting and -Adopt
+# would otherwise drop what refresh adds).
+function Test-LlmBuildTag([string]$Tag) {
+  $toks = (Get-LlmTagPart $Tag).Split('-'); $nb = 0
+  foreach ($t in $toks) { if ($t -match $Script:BuildTokenPattern) { $nb++ } }
+  return ($nb -gt 1 -or ($nb -eq 1 -and $toks[$toks.Count - 1] -ine 'q4_K_M'))
+}
+# The model key: the tag without build tokens, "it" and "instruct". Two tags
+# of a family with one key are two builds of one model, whatever their
+# manifests say (gemma4:26b-a4b beside gemma4:26b-a4b-it-qat).
+function Get-LlmModelKey([string]$Tag) {
+  $k = @()
+  foreach ($t in (Get-LlmTagPart $Tag).Split('-')) {
+    $x = $t.ToLowerInvariant()
+    if ($x -match $Script:BuildTokenPattern -or $x -eq 'it' -or $x -eq 'instruct') { continue }
+    $k += $x
+  }
+  return ($k -join '-')
+}
+# A coding model. Until 1.4.0 only coder/codestral/devstral counted, so
+# qwen3.6:27b-coding got daily, vision and reasoning rows.
+function Test-LlmCodingModel([string]$Tag) {
+  $s = $Tag.ToLowerInvariant()
+  if ($s -match 'coder|coding|devstral') { return $true }
+  foreach ($t in ($s -split '[-:.]')) { if ($t.StartsWith('code')) { return $true } }
+  return $false
+}
+# Why the rules refuse a tag outright (hosted or a build), or ''.
+function Get-LlmTagRefusal([string]$Tag) {
+  if (Test-LlmHostedTag $Tag) { return 'hosted on ollama.com, not local' }
+  if (Test-LlmBuildTag $Tag) { return 'a build, not a separate model' }
+  return ''
+}
+
+# One tag per model, not one per build: drop latest, hosted (cloud) tags and
+# any tag with a build token; if nothing is left, keep the tags whose only
+# build token is a final q4_K_M (families that publish only builds). Longest
+# first, so that of two aliases the more explicit name is kept.
 function Select-LlmModelTags([string[]]$Tags) {
   $keep = @(); $q4 = @()
   foreach ($t in $Tags) {
-    if (-not $t -or $t -eq 'latest') { continue }
+    if (-not $t -or $t -eq 'latest' -or (Test-LlmHostedTag $t)) { continue }
     $toks = $t.Split('-'); $nb = 0; $lastQ = $false
     for ($i = 0; $i -lt $toks.Count; $i++) {
-      if ($toks[$i] -match '^(?i)(q[0-9].*|fp16|bf16|nvfp4|mxfp8|mlx.*|mtp.*|dflash.*)$') {
+      if ($toks[$i] -match $Script:BuildTokenPattern) {
         $nb++
         if ($i -eq $toks.Count - 1 -and $toks[$i] -ieq 'q4_K_M') { $lastQ = $true }
       }
@@ -764,7 +820,8 @@ function Get-LlmTagPageArch([string]$Tag) {
 # Size, Arch, Role, Notes. Skips tags already in the catalogue or already
 # suggested, tags the registry doesn't serve, and aliases: a manifest ID
 # equal to that of a catalogue tag or pending suggestion of this family,
-# or of a candidate already kept. Pending suggestions seed the IDs: once
+# or of a candidate already kept; and other builds, by model key, the same
+# way. Pending suggestions seed the IDs: once
 # qwen3.6:35b-a3b waits as a suggestion, its alias qwen3.6:35b would
 # otherwise be suggested on the next refresh (independent review,
 # 2026-11-28). With -AcceptNew, pending suggestions of a catalogue family
@@ -786,8 +843,11 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
     $listed = @($Tags | ForEach-Object { "${Family}:$_" })
     $revTags = @($revTags | Where-Object { $listed -notcontains $_ })
   }
-  $ids = @()
-  foreach ($ct in @($catTags + $revTags)) { $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id } }
+  $ids = @(); $keys = @()
+  foreach ($ct in @($catTags + $revTags)) {
+    $keys += (Get-LlmModelKey $ct)
+    $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id }
+  }
   $today = Get-Date -Format 'yyyy-MM-dd'
   $found = @()
   foreach ($t in $Tags) {
@@ -795,10 +855,13 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
     $tag = "${Family}:$t"
     if ($catTags -contains $tag) { continue }
     if (-not $revet -and (Test-LlmSuggested $tag $lines)) { continue }
+    $key = Get-LlmModelKey $tag
+    if ($key -and $keys -contains $key) { continue }
     $m = Get-LlmManifest $tag
     if ($m.Code -ne '200') { continue }
     if ($m.Id -and $ids -contains $m.Id) { continue }
     if ($m.Id) { $ids += $m.Id }
+    $keys += $key
     $size = ConvertTo-LlmSizeGb $m.Bytes
     $min = Get-LlmMinRam $size
     $arch = Get-LlmTagArch $t; $archNote = 'from tag'
@@ -807,7 +870,7 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
       $arch = 'dense'; $archNote = 'unknown'
       if ($pageArch) { $archNote = $pageArch; if ($pageArch -match 'moe') { $arch = 'moe' } }
     }
-    if ($tag -match 'coder|codestral|devstral') { $roles = @('coding') }
+    if (Test-LlmCodingModel $tag) { $roles = @('coding') }
     else {
       $roles = @('daily')
       if ($Caps -contains 'vision') { $roles += 'vision' }
@@ -893,24 +956,84 @@ function Find-LlmAllCandidates([switch]$DoDiscover) {
 # as "# REVIEW:" lines and which would fit this machine. Before 1.2.0 a
 # confirmed apply added them and nothing ever said so (deepthought,
 # LLM-016).
+#
+# "Would fit" applies the gates a pick must pass (budget, MIN_RAM, and the
+# dense cap for dense rows), so a tag listed there could be picked once
+# adopted. The hint names -Adopt, and -AcceptNew only for pending tags whose
+# family already has a live row: until 1.4.0 it offered -AcceptNew for
+# everything, which never adopts a -Discover find (deepthought, 2026-12-14).
 function Write-LlmPendingSuggestions($Sys) {
   $rev = @(Get-LlmCatalogLines | Where-Object { $_ -match '^# REVIEW:' })
   if ($rev.Count -eq 0) { return }
-  $tags = @(); $fits = @()
+  $fams = @(Get-LlmCatalogFamilies)
+  $tags = @(); $fits = @(); $own = 0
   foreach ($l in $rev) {
     $f = ($l -replace '^# REVIEW: ', '').Split('|')
     if ($f.Count -lt 3) { continue }
     $t = $f[1].Trim()
     if (-not $t -or $tags -contains $t) { continue }
     $tags += $t
-    $s = $f[2].Trim(); $m = $f[0].Trim()
+    if ($fams -contains (Get-LlmTagFamily $t)) { $own++ }
+    $s = $f[2].Trim(); $m = $f[0].Trim(); $a = ''; if ($f.Count -gt 3) { $a = $f[3].Trim() }
     $ramOk = ($m -notmatch '^\d+$') -or ([double]$m -le $Sys.RamGB)
-    if ($s -match '^\d+(\.\d+)?$' -and [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture) -le $Sys.BudgetGB -and $ramOk) { $fits += "$t ($s GB)" }
+    if ($s -match '^\d+(\.\d+)?$') {
+      $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
+      $capOk = ($a -ne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
+      if ($sz -le $Sys.BudgetGB -and $ramOk -and $capOk) { $fits += "$t ($s GB)" }
+    }
   }
   Write-LlmLine ''
   Write-LlmLine "$($tags.Count) suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed."
   if ($fits.Count -gt 0) { Write-LlmLine "  Would fit this machine: $($fits -join ', ')" }
-  Write-LlmLine "  To adopt them: run .\$($Script:ScriptName) -RefreshCatalogApply -AcceptNew, or delete the leading `"# REVIEW: `" from a row in $($Script:CatalogPath)."
+  Write-LlmLine "  To adopt one: run .\$($Script:ScriptName) -Adopt <tag>, or delete the leading `"# REVIEW: `" from its rows in $($Script:CatalogPath)."
+  if ($own -gt 0) { Write-LlmLine "  $own of them are from families already in your catalogue: .\$($Script:ScriptName) -RefreshCatalogApply -AcceptNew adopts those." }
+}
+
+# Re-vet what the program wrote earlier, returning the new lines and counts.
+# Live rows whose NOTES are still generated ("Auto-added ... Edit freely.")
+# are commented out as "# REJECTED (<reason>): <row>" when hosted, a build,
+# another build of a kept row (a row a person wrote, anywhere; a generated
+# row earlier in the file), or in a role that doesn't fit the coding rule.
+# "# REVIEW:" lines failing the same tests against the kept rows are
+# dropped. Rows a person edited are never touched. No network. Until 1.4.0
+# nothing re-checked generated rows, so the 1.3.0 rules' mistakes stayed live
+# (deepthought, 2026-12-14).
+function Invoke-LlmCatalogRevet([string[]]$Lines) {
+  $hand = @{}; $genk = @{}; $kept = @{}; $rej = @{}
+  $rows = @()
+  for ($i = 0; $i -lt $Lines.Count; $i++) { $rows += , (ConvertFrom-LlmCatalogLine $Lines[$i]) }
+  for ($i = 0; $i -lt $Lines.Count; $i++) {
+    $r = $rows[$i]; if ($null -eq $r) { continue }
+    if (-not ($r.Notes -match '^Auto-added ' -and $r.Notes -match 'Edit freely\.$')) {
+      $k = (Get-LlmTagFamily $r.Tag) + '|' + (Get-LlmModelKey $r.Tag)
+      if (-not $hand.ContainsKey($k)) { $hand[$k] = $r.Tag }
+    }
+  }
+  for ($i = 0; $i -lt $Lines.Count; $i++) {
+    $r = $rows[$i]; if ($null -eq $r) { continue }
+    $k = (Get-LlmTagFamily $r.Tag) + '|' + (Get-LlmModelKey $r.Tag)
+    if (-not ($r.Notes -match '^Auto-added ' -and $r.Notes -match 'Edit freely\.$')) { $kept[$k] = $r.Tag; continue }
+    $why = Get-LlmTagRefusal $r.Tag
+    if (-not $why -and $hand.ContainsKey($k) -and $hand[$k] -ne $r.Tag) { $why = "another build of $($hand[$k])" }
+    if (-not $why -and $genk.ContainsKey($k) -and $genk[$k] -ne $r.Tag) { $why = "another build of $($genk[$k])" }
+    if (-not $why -and ((Test-LlmCodingModel $r.Tag) -ne ($r.Role -eq 'coding'))) { $why = "role $($r.Role) does not fit this model" }
+    if ($why) { $rej[$i] = $why }
+    else { if (-not $genk.ContainsKey($k)) { $genk[$k] = $r.Tag }; $kept[$k] = $r.Tag }
+  }
+  $out = New-Object Collections.Generic.List[string]; $nr = 0; $nd = 0
+  for ($i = 0; $i -lt $Lines.Count; $i++) {
+    $l = $Lines[$i]
+    if ($rej.ContainsKey($i)) { $out.Add("# REJECTED ($($rej[$i])): $l"); $nr++; continue }
+    if ($l.StartsWith('# REVIEW: ')) {
+      $f = $l.Substring(10).Split('|')
+      if ($f.Count -ge 5) {
+        $t = $f[1].Trim(); $role = $f[4].Trim(); $k = (Get-LlmTagFamily $t) + '|' + (Get-LlmModelKey $t)
+        if ((Get-LlmTagRefusal $t) -or ($kept.ContainsKey($k) -and $kept[$k] -ne $t) -or ($role -ne 'REVIEW' -and ((Test-LlmCodingModel $t) -ne ($role -eq 'coding')))) { $nd++; continue }
+      }
+    }
+    $out.Add($l)
+  }
+  return [pscustomobject]@{ Lines = @($out); Rejected = $nr; Dropped = $nd }
 }
 
 # Part B/C core: write models.catalog.proposed beside the live file. Walks
@@ -931,7 +1054,10 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
   $lines = @(Get-LlmCatalogLines)
   # Drop the trailing empty element a final newline leaves.
   if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines = @($lines[0..($lines.Count - 2)]) }
-  foreach ($l in $lines) {
+  # Re-vet generated rows and pending suggestions first: a rejected row
+  # becomes a comment, so the walk below passes it through unprobed.
+  $vet = Invoke-LlmCatalogRevet $lines
+  foreach ($l in $vet.Lines) {
     $r = ConvertFrom-LlmCatalogLine $l
     if ($null -eq $r) { $out.Add($l); continue }
     switch (Get-LlmRegistryStatus $r.Tag) {
@@ -946,7 +1072,13 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
   # live (and any pending "# REVIEW:" line for an accepted tag is removed);
   # -Discover finds and rows with an unknown SIZE stay comments.
   $accepted = @(); $acceptedRows = @()
-  foreach ($c in @(Find-LlmAllCandidates -DoDiscover:$DoDiscover)) {
+  # Candidates are vetted against the proposal as it stands now (a copy:
+  # $out grows below), so a tag whose rows were all rejected counts as absent
+  # and comes back if the rules still allow it.
+  $refLines = @($out)
+  $Script:CatalogRefLines = $refLines
+  try { $cands = @(Find-LlmAllCandidates -DoDiscover:$DoDiscover) } finally { $Script:CatalogRefLines = $null }
+  foreach ($c in $cands) {
     if ($null -eq $c) { continue }
     $row = '{0}|{1}|{2}|{3}|{4}|yes|{5}' -f $c.MinRam, $c.Tag, $c.Size, $c.Arch, $c.Role, $c.Notes
     if ([bool]$Script:Opt.AcceptNew -and $c.Src -eq 'C' -and $c.MinRam -ne 'REVIEW' -and $c.Size -ne 'REVIEW') {
@@ -956,7 +1088,7 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
     }
     # Re-vetted for -AcceptNew but not accepted: its old comment stays, and
     # no second one is added, so comments never pile up.
-    if (Test-LlmSuggested $c.Tag @(Get-LlmCatalogLines)) { continue }
+    if (Test-LlmSuggested $c.Tag $refLines) { continue }
     $hasHeader = $false; foreach ($o in $out) { if ($o.StartsWith('# --- Suggested by -RefreshCatalog') -or $o.StartsWith('# --- Suggested by --refresh-catalog')) { $hasHeader = $true } }
     if (-not $hasHeader) { $out.Add($Script:ReviewHeader) }
     $out.Add("# REVIEW: $row")
@@ -976,11 +1108,11 @@ function New-LlmCatalogProposal([switch]$DoDiscover) {
   $Script:ProposalBuilt = $true
   Write-LlmLine ''
   Write-LlmOk "Wrote proposal: $proposed"
-  Write-LlmLine "Summary: $live live, $dead dead, $added new suggestion(s) added as `"# REVIEW:`" comments, $($acceptedRows.Count) new live row(s)."
+  Write-LlmLine "Summary: $live live, $dead dead, $added new suggestion(s) added as `"# REVIEW:`" comments, $($acceptedRows.Count) new live row(s), $($vet.Rejected) generated row(s) rejected, $($vet.Dropped) suggestion line(s) dropped."
   Write-LlmLine ''
-  Write-LlmLine 'Suggestions arrive with every field filled in but stay comments: delete'
-  Write-LlmLine 'the leading "# REVIEW: " to adopt a row, or use -AcceptNew to add the'
-  Write-LlmLine 'new models of your own families as live rows.'
+  Write-LlmLine 'Suggestions arrive with every field filled in but stay comments: adopt'
+  Write-LlmLine 'one with -Adopt <tag>, or use -AcceptNew to add the new models of your'
+  Write-LlmLine 'own families as live rows.'
   Write-LlmLine ''
   Write-LlmLine 'Compare against the live file:'
   Write-LlmLine "  Compare-Object (Get-Content '$($Script:CatalogPath)') (Get-Content '$proposed')"
@@ -998,6 +1130,24 @@ function Invoke-LlmCatalogApply([switch]$DoDiscover) {
     Write-LlmWarn 'No new proposal was built, so nothing was applied.'
     return
   }
+  # A proposal identical to the live file has nothing to review: until 1.4.0
+  # it still asked to replace the file with itself and stamped the date
+  # (deepthought, 2026-12-14). Now it only offers to record a review.
+  if (((Read-LlmTextLines $Script:CatalogPath) -join "`n").TrimEnd("`n") -ceq ((Read-LlmTextLines $proposed) -join "`n").TrimEnd("`n")) {
+    Remove-Item -LiteralPath $proposed -Force
+    Write-LlmLine ''
+    Write-LlmLine 'No changes: the proposal matches your catalogue.'
+    if (Confirm-Llm 'Mark the catalogue as reviewed today (sets Last-Updated)?') {
+      Backup-LlmCatalog
+      $today = Get-Date -Format 'yyyy-MM-dd'
+      $text = ((Read-LlmTextLines $Script:CatalogPath) | ForEach-Object { if ($_ -match '^# Last-Updated:') { "# Last-Updated: $today" } else { $_ } }) -join "`n"
+      Save-LlmCatalogText $Script:CatalogPath $text
+      Write-LlmOk 'Last-Updated set to today. Backup kept alongside it.'
+    } else {
+      Write-LlmLog 'Left the live catalogue unchanged.'
+    }
+    return
+  }
   Write-LlmLine ''
   $diff = Compare-Object (Read-LlmTextLines $Script:CatalogPath) (Read-LlmTextLines $proposed)
   foreach ($d in $diff) {
@@ -1012,6 +1162,65 @@ function Invoke-LlmCatalogApply([switch]$DoDiscover) {
     Write-LlmOk 'Catalogue updated and Last-Updated set to today. Backup kept alongside it.'
   } else {
     Write-LlmLog "Left the live catalogue unchanged. Proposal remains at $proposed"
+  }
+}
+
+# -Adopt: make named pending suggestions live. This is how a -Discover find
+# becomes a pick: a person names it, so no unfamiliar family becomes a pick
+# unseen. Until 1.4.0 the pending report offered -AcceptNew for every
+# suggestion, though -AcceptNew never adopts a -Discover find (deepthought,
+# 2026-12-14). All or nothing: any refused tag changes nothing, so a typo
+# can't half-apply a list. No network: the suggestion was vetted when made.
+function Invoke-LlmAdopt([string[]]$Tags) {
+  Initialize-LlmCatalog
+  $lines = @(Get-LlmCatalogLines)
+  if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines = @($lines[0..($lines.Count - 2)]) }
+  $live = @(Get-LlmCatalogTags)
+  $want = @(); foreach ($t in $Tags) { foreach ($x in $t.Split(',')) { $x = $x.Trim(); if ($x -and $want -notcontains $x) { $want += $x } } }
+  if ($want.Count -eq 0) { Stop-LlmStack '-Adopt needs a tag, e.g. -Adopt qwen4:35b-a3b' }
+  $refused = @()
+  foreach ($t in $want) {
+    $why = ''
+    $mine = @($lines | Where-Object { $_.StartsWith('# REVIEW: ') -and ($_.Split('|').Count -gt 1) -and $_.Split('|')[1].Trim() -ceq $t })
+    if ($live -contains $t) { $why = 'already in the catalogue' }
+    elseif ($mine.Count -eq 0) { $why = 'not a pending suggestion' }
+    else {
+      $why = Get-LlmTagRefusal $t
+      if (-not $why) {
+        foreach ($m in $mine) {
+          $f = $m.Substring(10).Split('|')
+          if ($f.Count -lt 5 -or $f[0].Trim() -eq 'REVIEW' -or $f[2].Trim() -eq 'REVIEW' -or $f[3].Trim() -eq 'REVIEW' -or $f[4].Trim() -eq 'REVIEW') { $why = 'has unfilled fields; run -RefreshCatalog first, or edit the row by hand' }
+        }
+      }
+    }
+    if ($why) { $refused += "  ${t}: $why" }
+  }
+  if ($refused.Count -gt 0) {
+    Stop-LlmStack ("Nothing was adopted. These tags were refused:`n" + ($refused -join "`n") + "`nPending suggestions are the `"# REVIEW:`" lines in $($Script:CatalogPath).")
+  }
+  # Drop the tags' "# REVIEW:" lines and append them, unchanged and in file
+  # order, as live rows. NOTES stay generated, so later refreshes re-vet
+  # them like any other generated row.
+  $out = New-Object Collections.Generic.List[string]; $rows = @()
+  foreach ($l in $lines) {
+    if ($l.StartsWith('# REVIEW: ') -and $l.Split('|').Count -gt 1 -and $want -ccontains $l.Split('|')[1].Trim()) { $rows += $l.Substring(10); continue }
+    $out.Add($l)
+  }
+  $out.Add("# --- Adopted by -Adopt on $(Get-Date -Format 'yyyy-MM-dd') ---")
+  foreach ($r in $rows) { $out.Add($r) }
+  Write-LlmLine ''
+  foreach ($d in (Compare-Object $lines @($out))) {
+    if ($d.SideIndicator -eq '=>') { Write-LlmLine "+ $($d.InputObject)" Green } else { Write-LlmLine "- $($d.InputObject)" Red }
+  }
+  if (Confirm-Llm "Adopt $($want.Count) model(s) into the live catalogue?") {
+    Backup-LlmCatalog
+    $today = Get-Date -Format 'yyyy-MM-dd'
+    $text = (@($out) | ForEach-Object { if ($_ -match '^# Last-Updated:') { "# Last-Updated: $today" } else { $_ } }) -join "`n"
+    Save-LlmCatalogText $Script:CatalogPath ($text + "`n")
+    Write-LlmOk "Adopted $($want.Count) model(s); Last-Updated set to today. Backup kept alongside it."
+    Write-LlmLine "Run .\$($Script:ScriptName) -Recommend to see the picks, then -SyncModels to pull."
+  } else {
+    Write-LlmLog 'Left the live catalogue unchanged.'
   }
 }
 
@@ -1438,10 +1647,24 @@ MODES
                     Every field of a suggestion is filled in (MIN_RAM from
                     its size, ARCH, ROLE from its capabilities, NOTES). Add
                     -AcceptNew to add the new models of your own families
-                    as live rows instead.
+                    as live rows instead. Cloud tags, quantization builds
+                    and a second build of a model already present are never
+                    suggested. Rows the script generated earlier (NOTES
+                    still "Auto-added ... Edit freely.") and pending
+                    suggestions are re-checked against these rules; ones
+                    that now fail are commented out as "# REJECTED
+                    (<reason>)" or dropped. Rows you edited are never touched.
     -RefreshCatalogApply
                     As -RefreshCatalog, then replace the live catalogue after
-                    a backup and confirmation, setting Last-Updated.
+                    a backup and confirmation, setting Last-Updated. When
+                    nothing would change, it only offers to mark the
+                    catalogue as reviewed today.
+    -Adopt TAG[,TAG...]
+                    Make pending suggestions ("# REVIEW:" lines) live, so
+                    they can be picked: the way to adopt a model found by
+                    -Discover. Shows the diff and asks first. If any tag is
+                    unknown, already live, unfilled, a cloud tag or a build,
+                    nothing is changed and it exits 1. Needs no network.
     -Start, -Stop   Start or stop the services (what llmstart and llmstop run).
     -Version        Print the version and exit.
     -Help           Show this text.
@@ -2697,6 +2920,9 @@ function Invoke-LlmMain {
   foreach ($m in @('Install', 'Update', 'Status', 'Recommend', 'SyncModels', 'Benchmark', 'Uninstall', 'CheckModels', 'RefreshCatalog', 'RefreshCatalogApply', 'Start', 'Stop', 'Version', 'Help')) {
     if ($Script:Opt[$m]) { $modes += $m }
   }
+  # @($null).Count is 1, so test for $null first (tests may build Opt without Adopt).
+  $adoptTags = $Script:Opt['Adopt']
+  if ($null -ne $adoptTags -and @($adoptTags).Count -gt 0) { $modes += 'Adopt' }
   if ($modes.Count -gt 1) { Stop-LlmStack "Choose one mode, not $($modes -join ' and ')." }
   $mode = 'Install'; if ($modes.Count -eq 1) { $mode = $modes[0] }
   if ($Script:Opt.OllamaVersion -and $Script:Opt.OllamaVersion -notmatch '^\d+\.\d+\.\d+(-rc\d+)?$') { Stop-LlmStack "-OllamaVersion must look like 0.35.0, not '$($Script:Opt.OllamaVersion)'" }
@@ -2717,6 +2943,7 @@ function Invoke-LlmMain {
     'CheckModels' { Test-LlmCatalogTags -Fix }
     'RefreshCatalog' { New-LlmCatalogProposal -DoDiscover:([bool]$Script:Opt.Discover) }
     'RefreshCatalogApply' { Invoke-LlmCatalogApply -DoDiscover:([bool]$Script:Opt.Discover) }
+    'Adopt' { Invoke-LlmAdopt @($adoptTags) }
     'Start' { Resolve-LlmSettings; Start-LlmStack }
     'Stop' { Resolve-LlmSettings; Stop-LlmStackServices }
     'Update' { Invoke-LlmUpdate }
