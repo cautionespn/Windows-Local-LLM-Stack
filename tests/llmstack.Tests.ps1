@@ -1012,20 +1012,21 @@ Describe 'Catalogue suggestions from tags pages (1.2.0)' {
   It '-Recommend reports pending suggestions and lists only those within the budget' {
     [void](Get-Out { Show-LlmRecommendations })
     Get-Out { Show-LlmRecommendations } | Should -Not -Match 'await review'
-    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x`n# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x`n# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|x`n# REVIEW: 128|bigram:1b|1.1|dense|daily|yes|x`n")
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x`n# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x`n# REVIEW: 16|qwen3.5:9b-x|6.6|moe|daily|yes|x`n# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|x`n# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x`n# REVIEW: 128|bigram:1b|1.1|dense|daily|yes|x`n")
     $out = Get-Out { Show-LlmRecommendations }
-    $out | Should -Match '(?m)^5 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
-    $out | Should -Match '(?m)^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)\s*$'
+    $out | Should -Match '(?m)^6 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.\s*$'
+    # Only filled lines fit, and a dense row must be within the dense cap (~4 GB with no GPU here).
+    $out | Should -Match '(?m)^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\)\s*$'
     $out | Should -Match 'To adopt one: run \.\\llmstack-windows\.ps1 -Adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.'
     $out | Should -Match '3 of them are from families already in your catalogue'
     Set-Hw -RamGB 8
     $small = Get-Out { Show-LlmRecommendations }
-    $small | Should -Match '5 suggested model'
+    $small | Should -Match '6 suggested model'
     $small | Should -Not -Match 'Would fit this machine'
   }
   It '-SyncModels reports pending suggestions, also when nothing fits' {
     [void](Get-Out { Show-LlmRecommendations })
-    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x`n")
+    [IO.File]::AppendAllText($Script:CatalogPath, "# REVIEW: 32|qwen3.6:27b|17.8|moe|daily|yes|x`n")
     Set-Answers @('n', 'n', 'n', 'n', 'n')
     $out = Get-Out { Invoke-LlmSync }
     $out | Should -Not -Match 'THROWN'
@@ -1088,12 +1089,17 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
       '24|qwen3.5:27b-int4|16.1|dense|daily|yes|my own notes',
       "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g", "# REVIEW: 32|flint:40b-a2b-qat-int4|22.6|moe|daily|yes|$g",
       "# REVIEW: 48|flint:40b-a2b|22.9|moe|daily|yes|$g", "# REVIEW: 32|north-mini-code-1.0:q4_K_M|18.6|dense|daily|yes|$g",
-      "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g", "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g")
+      "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g", "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g",
+      "16|gen:12b|7.6|dense|daily|yes|$g", "16|gen:12b-instruct|7.9|dense|daily|yes|$g",
+      "# REVIEW: 32|gemma4:26b-a4b|18.8|moe|vision|yes|$g", "# REVIEW: 16|gemma4:12b|7.6|dense|vision|yes|$g",
+      "48|allbad:27b-int8|29.6|dense|daily|yes|$g")
     $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = "<a href=`"/library/qwen3.6:27b-coding`">`n<a href=`"/library/qwen3.6:35b-a3b`">"
     $Script:Pages['https://ollama.com/library/qwen3.6'] = '<span class="bg-indigo-50">vision</span><span class="bg-indigo-50">thinking</span>'
     foreach ($f in @('gemma4', 'qwen3.5')) { $Script:Pages["https://ollama.com/library/$f/tags"] = "<a href=`"/library/${f}:latest`">"; $Script:Pages["https://ollama.com/library/$f"] = ' ' }
     $Script:Pages['https://ollama.com/library/flashy/tags'] = '<a href="/library/flashy:125b-a6b-q4_K_M">'; $Script:Pages['https://ollama.com/library/flashy'] = ' '
-    $Script:Live = @('gemma4:26b-a4b-it-qat', 'qwen3.6:35b-a3b', 'gemma4:12b', 'qwen3.5:27b-int4', 'qwen3.6:27b-coding', 'flashy:125b-a6b-q4_K_M')
+    $Script:Pages['https://ollama.com/library/gen/tags'] = "<a href=`"/library/gen:12b`">`n<a href=`"/library/gen:12b-instruct`">"; $Script:Pages['https://ollama.com/library/gen'] = ' '
+    $Script:Pages['https://ollama.com/library/allbad/tags'] = "<a href=`"/library/allbad:27b-int8`">`n<a href=`"/library/allbad:27b`">"; $Script:Pages['https://ollama.com/library/allbad'] = ' '
+    $Script:Live = @('gemma4:26b-a4b-it-qat', 'qwen3.6:35b-a3b', 'gemma4:12b', 'qwen3.5:27b-int4', 'qwen3.6:27b-coding', 'flashy:125b-a6b-q4_K_M', 'gen:12b', 'allbad:27b')
     $Script:Sizes['qwen3.6:27b-coding'] = 17769076433
     $Script:Opt.AcceptNew = $true
     $out = Get-Out { New-LlmCatalogProposal }
@@ -1110,13 +1116,17 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $p | Should -Contain "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
     $p | Should -Contain "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
     @($p -match 'kimi-k3|flint:40b-a2b-qat-int4|north-mini-code').Count | Should -Be 0
+    $p | Should -Contain "# REJECTED (another build of gen:12b): 16|gen:12b-instruct|7.9|dense|daily|yes|$g"
+    $p | Should -Contain "# REJECTED (a build, not a separate model): 48|allbad:27b-int8|29.6|dense|daily|yes|$g"
+    @($p -match '^# REVIEW: [^|]*\|gemma4:(26b-a4b|12b)\|').Count | Should -Be 0
+    @($p -match '^\d+\|allbad:27b\|').Count | Should -BeGreaterThan 0
     @($p -match '^32\|qwen3\.6:27b-coding\|17\.8\|dense\|coding\|yes\|Auto-added ').Count | Should -Be 1
     @($p -match '^\d+\|qwen3\.6:27b-coding\|').Count | Should -Be 1
-    $out | Should -Match '6 generated row\(s\) rejected, 3 suggestion line\(s\) dropped\.'
+    $out | Should -Match '8 generated row\(s\) rejected, 5 suggestion line\(s\) dropped\.'
     Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
     $out2 = Get-Out { New-LlmCatalogProposal }
     $out2 | Should -Match '0 generated row\(s\) rejected, 0 suggestion line\(s\) dropped\.'
-    @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -like '# REJECTED*' }).Count | Should -Be 6
+    @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -like '# REJECTED*' }).Count | Should -Be 8
     $Script:Opt.AcceptNew = $false
     Get-Out { Show-LlmRecommendations } | Should -Match 'daily: +qwen3\.6:35b-a3b'
   }
@@ -1171,6 +1181,40 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $c | Should -Contain "# Last-Updated: $d"
     Get-Out { Show-LlmRecommendations } | Should -Match 'daily: +qwen4:35b-a3b'
   }
+  It 'independent review cases: key seeds, absent tags, padded -Adopt, missing date, no final newline' {
+    $Script:Pages['https://ollama.com/library/qwen3.6'] = ' '
+    Set-Catalog @('# Last-Updated: 2026-01-01', '16|qwen3.6:9b|6.6|dense|daily|yes|x', '# REVIEW: 24|qwen3.6:27b|17.8|dense|daily|yes|pending')
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = "<a href=`"/library/qwen3.6:27b`">`n<a href=`"/library/qwen3.6:27b-instruct`">"
+    $Script:Live = @('qwen3.6:9b', 'qwen3.6:27b', 'qwen3.6:27b-instruct')
+    $Script:Opt.AcceptNew = $true
+    [void](Get-Out { New-LlmCatalogProposal })
+    $p = @(Get-Content "$($Script:CatalogPath).proposed")
+    @($p -match '^\d+\|qwen3\.6:27b\|').Count | Should -BeGreaterThan 0
+    @($p -match 'qwen3\.6:27b-instruct').Count | Should -Be 0
+    Move-Item "$($Script:CatalogPath).proposed" $Script:CatalogPath -Force
+    Get-Out { New-LlmCatalogProposal } | Should -Match '0 generated row\(s\) rejected, 0 suggestion line\(s\) dropped\.'
+    $Script:Opt.AcceptNew = $false
+    $g = 'Auto-added 2026-11-28 by -RefreshCatalog (arch from tag; vision). Edit freely.'
+    Set-Catalog @('# Last-Updated: 2026-01-01', '16|qwen3.6:9b|6.6|dense|daily|yes|x', "32|qwen3.6:27b-coding|17.8|dense|daily|yes|$g")
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = '<a href="/library/qwen3.6:27b-coding">'
+    $Script:Live = @('qwen3.6:9b', 'qwen3.6:27b-coding')
+    [void](Get-Out { New-LlmCatalogProposal })
+    @(Get-Content "$($Script:CatalogPath).proposed" | Where-Object { $_ -match '^# REVIEW: \d+\|qwen3\.6:27b-coding\|[0-9.]+\|dense\|coding\|' }).Count | Should -Be 1
+    Set-Catalog @('# Last-Updated: 2026-01-01', '16|qwen3.6:9b|6.6|dense|daily|yes|x', '# REVIEW: 48 | qwen4:35b-a3b | 37.0 | moe | daily | yes | x')
+    Set-Answers @('y')
+    Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b') } | Should -Not -Match 'THROWN'
+    @(Get-Content $Script:CatalogPath | Where-Object { $_ -match '^48 \| qwen4:35b-a3b \|' }).Count | Should -Be 1
+    Get-Out { Invoke-LlmAdopt @(',') } | Should -Match 'THROWN: -Adopt needs a tag'
+    Set-Catalog @('16|qwen3.6:9b|6.6|dense|daily|yes|x', '# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x')
+    Set-Answers @('y')
+    [void](Get-Out { Invoke-LlmAdopt @('qwen4:35b-a3b') })
+    @(Get-Content $Script:CatalogPath)[0] | Should -Be "# Last-Updated: $(Get-Date -Format 'yyyy-MM-dd')"
+    [IO.File]::WriteAllText($Script:CatalogPath, "# Last-Updated: 2026-01-01`r`n32|qwen3.6:35b-a3b|23|moe|daily|yes|kept")
+    $Script:Pages['https://ollama.com/library/qwen3.6/tags'] = '<a href="/library/qwen3.6:latest">'
+    $Script:Live = @('qwen3.6:35b-a3b')
+    Set-Answers @('n')
+    Get-Out { Invoke-LlmCatalogApply } | Should -Match 'No changes: the proposal matches your catalogue\.'
+  }
   It '-Adopt is a mode of its own' {
     $Script:Opt.Adopt = @('x:1b'); $Script:Opt.Recommend = $true
     { Invoke-LlmMain } | Should -Throw -ExpectedMessage '*Choose one mode*'
@@ -1187,6 +1231,7 @@ Describe 'Catalogue rules, re-vetting and -Adopt (1.4.0)' {
     $out | Should -Match '(?m)^  1 of them are from families already in your catalogue: \.\\llmstack-windows\.ps1 -RefreshCatalogApply -AcceptNew adopts those\.'
     $out | Should -Match 'Would fit this machine: .*qwen4:35b-a3b \(37\.0 GB\)'
     $out | Should -Not -Match 'bigdense'
+    $out | Should -Not -Match 'Would fit this machine: .*qwen3\.6:27b'
     $out | Should -Not -Match 'To adopt them'
   }
 }

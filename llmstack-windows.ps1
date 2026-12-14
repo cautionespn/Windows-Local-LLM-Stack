@@ -595,10 +595,15 @@ function Test-LlmRegistryReachable {
   return ($c -eq '200' -or $c -eq '404')
 }
 
+# Always the live file, never CatalogRefLines: a family whose rows were all
+# rejected or are dead must still be scanned (independent review, 2026-12-14).
 function Get-LlmCatalogFamilies {
-  $f = @()
-  foreach ($r in (Get-LlmCatalogRows)) { $f += $r.Tag.Split(':')[0] }
-  return @($f | Sort-Object -Unique)
+  $saved = $Script:CatalogRefLines; $Script:CatalogRefLines = $null
+  try {
+    $f = @()
+    foreach ($r in (Get-LlmCatalogRows)) { $f += $r.Tag.Split(':')[0] }
+    return @($f | Sort-Object -Unique)
+  } finally { $Script:CatalogRefLines = $saved }
 }
 
 function Get-LlmCatalogTags { return @(Get-LlmCatalogRows | ForEach-Object { $_.Tag }) }
@@ -836,6 +841,10 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
   $catTags = @(Get-LlmCatalogTags | Where-Object { $_.StartsWith("${Family}:") })
   $lines = @(Get-LlmCatalogLines)
   $revTags = @($lines | Where-Object { $_ -match '^# REVIEW: [^|]*\|([^|]+)\|' } | ForEach-Object { ($_ -split '\|')[1].Trim() } | Where-Object { $_.StartsWith("${Family}:") })
+  # Every pending tag seeds the model keys, even those re-vetted below, so a
+  # pending 27b is accepted and a longer 27b-instruct skipped, not the
+  # reverse (independent review, 2026-12-14).
+  $allRev = $revTags
   if ($revet) {
     # Pending tags on this run's list are vetted again, so only those that
     # aren't seed the alias IDs (an alias of a pending tag that dropped off
@@ -843,9 +852,9 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
     $listed = @($Tags | ForEach-Object { "${Family}:$_" })
     $revTags = @($revTags | Where-Object { $listed -notcontains $_ })
   }
-  $ids = @(); $keys = @()
+  $ids = @(); $keys = @{}
+  foreach ($ct in @($catTags + $allRev)) { $k = Get-LlmModelKey $ct; if ($k -and -not $keys.ContainsKey($k)) { $keys[$k] = $ct } }
   foreach ($ct in @($catTags + $revTags)) {
-    $keys += (Get-LlmModelKey $ct)
     $m = Get-LlmManifest $ct; if ($m.Code -eq '200' -and $m.Id) { $ids += $m.Id }
   }
   $today = Get-Date -Format 'yyyy-MM-dd'
@@ -856,12 +865,12 @@ function Find-LlmCandidates([string]$Family, [string[]]$Tags, [string[]]$Caps = 
     if ($catTags -contains $tag) { continue }
     if (-not $revet -and (Test-LlmSuggested $tag $lines)) { continue }
     $key = Get-LlmModelKey $tag
-    if ($key -and $keys -contains $key) { continue }
+    if ($key -and $keys.ContainsKey($key) -and $keys[$key] -ne $tag) { continue }
     $m = Get-LlmManifest $tag
     if ($m.Code -ne '200') { continue }
     if ($m.Id -and $ids -contains $m.Id) { continue }
     if ($m.Id) { $ids += $m.Id }
-    $keys += $key
+    if ($key -and -not $keys.ContainsKey($key)) { $keys[$key] = $tag }
     $size = ConvertTo-LlmSizeGb $m.Bytes
     $min = Get-LlmMinRam $size
     $arch = Get-LlmTagArch $t; $archNote = 'from tag'
@@ -974,9 +983,11 @@ function Write-LlmPendingSuggestions($Sys) {
     if (-not $t -or $tags -contains $t) { continue }
     $tags += $t
     if ($fams -contains (Get-LlmTagFamily $t)) { $own++ }
-    $s = $f[2].Trim(); $m = $f[0].Trim(); $a = ''; if ($f.Count -gt 3) { $a = $f[3].Trim() }
-    $ramOk = ($m -notmatch '^\d+$') -or ([double]$m -le $Sys.RamGB)
-    if ($s -match '^\d+(\.\d+)?$') {
+    $s = $f[2].Trim(); $m = $f[0].Trim(); $a = ''; $ro = ''; if ($f.Count -gt 3) { $a = $f[3].Trim() }; if ($f.Count -gt 4) { $ro = $f[4].Trim() }
+    # Only lines -Adopt would take (every field filled) can "fit".
+    $filled = ($m -match '^\d+$') -and ($a -eq 'moe' -or $a -eq 'dense') -and $ro -and $ro -ne 'REVIEW'
+    $ramOk = $filled -and ([double]$m -le $Sys.RamGB)
+    if ($filled -and $s -match '^\d+(\.\d+)?$') {
       $sz = [double]::Parse($s, [Globalization.CultureInfo]::InvariantCulture)
       $capOk = ($a -ne 'dense') -or ($null -eq $Sys.DenseCapGB) -or ($sz -le $Sys.DenseCapGB)
       if ($sz -le $Sys.BudgetGB -and $ramOk -and $capOk) { $fits += "$t ($s GB)" }
@@ -989,17 +1000,28 @@ function Write-LlmPendingSuggestions($Sys) {
   if ($own -gt 0) { Write-LlmLine "  $own of them are from families already in your catalogue: .\$($Script:ScriptName) -RefreshCatalogApply -AcceptNew adopts those." }
 }
 
+# The lines with Last-Updated set to today: replaced, or added first when
+# the file has none, so "set to today" is always true (independent review,
+# 2026-12-14).
+function Set-LlmLastUpdated([string[]]$Lines) {
+  $today = Get-Date -Format 'yyyy-MM-dd'; $found = $false
+  $out = New-Object Collections.Generic.List[string]
+  foreach ($l in $Lines) { if ($l -match '^# Last-Updated:') { $found = $true; $out.Add("# Last-Updated: $today") } else { $out.Add($l) } }
+  if (-not $found) { $out.Insert(0, "# Last-Updated: $today") }
+  return @($out)
+}
+
 # Re-vet what the program wrote earlier, returning the new lines and counts.
 # Live rows whose NOTES are still generated ("Auto-added ... Edit freely.")
 # are commented out as "# REJECTED (<reason>): <row>" when hosted, a build,
 # another build of a kept row (a row a person wrote, anywhere; a generated
 # row earlier in the file), or in a role that doesn't fit the coding rule.
-# "# REVIEW:" lines failing the same tests against the kept rows are
-# dropped. Rows a person edited are never touched. No network. Until 1.4.0
+# "# REVIEW:" lines failing the same tests against the kept rows, or whose
+# tag already has a live row, are dropped. Rows a person edited are never touched. No network. Until 1.4.0
 # nothing re-checked generated rows, so the 1.3.0 rules' mistakes stayed live
 # (deepthought, 2026-12-14).
 function Invoke-LlmCatalogRevet([string[]]$Lines) {
-  $hand = @{}; $genk = @{}; $kept = @{}; $rej = @{}
+  $hand = @{}; $genk = @{}; $kept = @{}; $rej = @{}; $liveTags = @{}
   $rows = @()
   for ($i = 0; $i -lt $Lines.Count; $i++) { $rows += , (ConvertFrom-LlmCatalogLine $Lines[$i]) }
   for ($i = 0; $i -lt $Lines.Count; $i++) {
@@ -1012,13 +1034,13 @@ function Invoke-LlmCatalogRevet([string[]]$Lines) {
   for ($i = 0; $i -lt $Lines.Count; $i++) {
     $r = $rows[$i]; if ($null -eq $r) { continue }
     $k = (Get-LlmTagFamily $r.Tag) + '|' + (Get-LlmModelKey $r.Tag)
-    if (-not ($r.Notes -match '^Auto-added ' -and $r.Notes -match 'Edit freely\.$')) { $kept[$k] = $r.Tag; continue }
+    if (-not ($r.Notes -match '^Auto-added ' -and $r.Notes -match 'Edit freely\.$')) { $kept[$k] = $r.Tag; $liveTags[$r.Tag] = $true; continue }
     $why = Get-LlmTagRefusal $r.Tag
     if (-not $why -and $hand.ContainsKey($k) -and $hand[$k] -ne $r.Tag) { $why = "another build of $($hand[$k])" }
     if (-not $why -and $genk.ContainsKey($k) -and $genk[$k] -ne $r.Tag) { $why = "another build of $($genk[$k])" }
     if (-not $why -and ((Test-LlmCodingModel $r.Tag) -ne ($r.Role -eq 'coding'))) { $why = "role $($r.Role) does not fit this model" }
     if ($why) { $rej[$i] = $why }
-    else { if (-not $genk.ContainsKey($k)) { $genk[$k] = $r.Tag }; $kept[$k] = $r.Tag }
+    else { if (-not $genk.ContainsKey($k)) { $genk[$k] = $r.Tag }; $kept[$k] = $r.Tag; $liveTags[$r.Tag] = $true }
   }
   $out = New-Object Collections.Generic.List[string]; $nr = 0; $nd = 0
   for ($i = 0; $i -lt $Lines.Count; $i++) {
@@ -1028,7 +1050,7 @@ function Invoke-LlmCatalogRevet([string[]]$Lines) {
       $f = $l.Substring(10).Split('|')
       if ($f.Count -ge 5) {
         $t = $f[1].Trim(); $role = $f[4].Trim(); $k = (Get-LlmTagFamily $t) + '|' + (Get-LlmModelKey $t)
-        if ((Get-LlmTagRefusal $t) -or ($kept.ContainsKey($k) -and $kept[$k] -ne $t) -or ($role -ne 'REVIEW' -and ((Test-LlmCodingModel $t) -ne ($role -eq 'coding')))) { $nd++; continue }
+        if ((Get-LlmTagRefusal $t) -or $liveTags.ContainsKey($t) -or ($kept.ContainsKey($k) -and $kept[$k] -ne $t) -or ($role -ne 'REVIEW' -and ((Test-LlmCodingModel $t) -ne ($role -eq 'coding')))) { $nd++; continue }
       }
     }
     $out.Add($l)
@@ -1139,8 +1161,7 @@ function Invoke-LlmCatalogApply([switch]$DoDiscover) {
     Write-LlmLine 'No changes: the proposal matches your catalogue.'
     if (Confirm-Llm 'Mark the catalogue as reviewed today (sets Last-Updated)?') {
       Backup-LlmCatalog
-      $today = Get-Date -Format 'yyyy-MM-dd'
-      $text = ((Read-LlmTextLines $Script:CatalogPath) | ForEach-Object { if ($_ -match '^# Last-Updated:') { "# Last-Updated: $today" } else { $_ } }) -join "`n"
+      $text = (Set-LlmLastUpdated @(Read-LlmTextLines $Script:CatalogPath)) -join "`n"
       Save-LlmCatalogText $Script:CatalogPath $text
       Write-LlmOk 'Last-Updated set to today. Backup kept alongside it.'
     } else {
@@ -1155,8 +1176,7 @@ function Invoke-LlmCatalogApply([switch]$DoDiscover) {
   }
   if (Confirm-Llm 'Replace the live catalogue with this proposal?') {
     Backup-LlmCatalog
-    $today = Get-Date -Format 'yyyy-MM-dd'
-    $text = ((Read-LlmTextLines $proposed) | ForEach-Object { if ($_ -match '^# Last-Updated:') { "# Last-Updated: $today" } else { $_ } }) -join "`n"
+    $text = (Set-LlmLastUpdated @(Read-LlmTextLines $proposed)) -join "`n"
     Save-LlmCatalogText $Script:CatalogPath $text
     Remove-Item -LiteralPath $proposed -Force
     Write-LlmOk 'Catalogue updated and Last-Updated set to today. Backup kept alongside it.'
@@ -1206,6 +1226,8 @@ function Invoke-LlmAdopt([string[]]$Tags) {
     if ($l.StartsWith('# REVIEW: ') -and $l.Split('|').Count -gt 1 -and $want -ccontains $l.Split('|')[1].Trim()) { $rows += $l.Substring(10); continue }
     $out.Add($l)
   }
+  # Check before showing the diff and asking, not after a yes (independent review, 2026-12-14).
+  if ($Script:CatalogInMemory -or -not (Test-LlmDataWritable)) { Stop-LlmStack 'Changing the catalogue needs Administrator. Run this again from an elevated PowerShell.' }
   $out.Add("# --- Adopted by -Adopt on $(Get-Date -Format 'yyyy-MM-dd') ---")
   foreach ($r in $rows) { $out.Add($r) }
   Write-LlmLine ''
@@ -1214,8 +1236,7 @@ function Invoke-LlmAdopt([string[]]$Tags) {
   }
   if (Confirm-Llm "Adopt $($want.Count) model(s) into the live catalogue?") {
     Backup-LlmCatalog
-    $today = Get-Date -Format 'yyyy-MM-dd'
-    $text = (@($out) | ForEach-Object { if ($_ -match '^# Last-Updated:') { "# Last-Updated: $today" } else { $_ } }) -join "`n"
+    $text = (Set-LlmLastUpdated @($out)) -join "`n"
     Save-LlmCatalogText $Script:CatalogPath ($text + "`n")
     Write-LlmOk "Adopted $($want.Count) model(s); Last-Updated set to today. Backup kept alongside it."
     Write-LlmLine "Run .\$($Script:ScriptName) -Recommend to see the picks, then -SyncModels to pull."
