@@ -663,7 +663,7 @@ function Get-LlmWebPage([string]$Url) {
   return ($r.Output -join "`n")
 }
 
-# A tag's manifest: HTTP status, manifest ID (as -SyncModels computes it) and
+# A tag's manifest: HTTP status, manifest ID (of the Docker manifest only) and
 # the summed config and layer sizes in bytes (-1 when none can be read).
 function Get-LlmManifest([string]$Tag) {
   $res = [pscustomobject]@{ Code = '000'; Id = ''; Bytes = [long]-1 }
@@ -2499,7 +2499,9 @@ function Get-LlmRegistryBuildIds([string]$Tag) {
   try {
     if (-not (Get-LlmRegistryManifestFile $Tag $f)) { return @() }
     $text = [IO.File]::ReadAllText($f)
-    if ($text -match 'vnd\.ollama\.manifest\.list') {
+    # A list: a "manifests" array and the list media type (a list holds no
+    # other digests). An empty list gives no IDs, so the pick is unchecked.
+    if ($text -cmatch '"manifests"' -and $text -cmatch 'vnd\.ollama\.manifest\.list') {
       $ids = New-Object Collections.Generic.List[string]
       foreach ($m in [regex]::Matches($text, 'sha256:([0-9a-f]{64})')) {
         $id = $m.Groups[1].Value.Substring(0, 12)

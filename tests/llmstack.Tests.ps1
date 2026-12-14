@@ -75,6 +75,8 @@ BeforeEach {
   $Script:Live = @()      # tags the fake registry serves; '*' means all
   $Script:RegDown = $false
   $Script:Lists = @()     # tags the fake registry serves as a manifest list (gguf + mlx)
+  $Script:EmptyLists = @()  # tags served as a manifest list with no entries
+  $Script:CurlAccepts = New-Object System.Collections.Generic.List[string]
   $Script:ResumePauseS = 0  # resuming a cut-off pull never waits in tests
 
   Mock Get-LlmOsInfo { [pscustomobject]@{ Caption = 'Microsoft Windows 11 Pro'; Build = $Script:Hw.Build; ProductType = $Script:Hw.Product } }
@@ -101,16 +103,31 @@ BeforeEach {
     return '000'
   }
   Mock Test-LlmRegistryReachable { -not $Script:RegDown }
-  # The registry body for the list-aware fetch: a manifest list for tags in
-  # $Script:Lists (entries "manifest:<tag>:v1" and ":mlx"), else "manifest:<tag>:v1".
-  Mock Get-LlmRegistryManifestFile {
-    param([string]$Tag, [string]$Path)
-    if ($Script:RegDown) { return $false }
-    if ($Script:Lists -ccontains $Tag) {
-      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"digest":"sha256:' + (Get-FakeDigest $Tag 'v1') + '","runner":"llamacpp"},{"digest":"sha256:' + (Get-FakeDigest $Tag 'mlx') + '","runner":"mlx"}]}'
-    } else { $body = "manifest:${Tag}:v1" }
-    [IO.File]::WriteAllText($Path, $body)
-    return $true
+  # Registry manifest fetches by curl.exe, so the real fetch and its Accept
+  # header are exercised: a manifest list for tags in $Script:Lists (entries
+  # "manifest:<tag>:v1" gguf and ":mlx"), an empty list for $Script:EmptyLists,
+  # when Ollama's list type is accepted; otherwise "manifest:<tag>:v1".
+  Mock Invoke-LlmNative -ParameterFilter { $Exe -eq 'curl.exe' -and (($Arguments -join ' ') -match '/v2/library/[^/]+/manifests/') } {
+    param([string]$Exe, [string[]]$Arguments)
+    if ($Script:RegDown) { return [pscustomobject]@{ Code = 7; Output = @() } }
+    $a = @($Arguments); $acc = ''; $path = ''; $url = ''
+    for ($k = 0; $k -lt $a.Count; $k++) {
+      if ($a[$k] -eq '-H' -and $k + 1 -lt $a.Count) { $acc = $a[$k + 1] }
+      if ($a[$k] -eq '-o' -and $k + 1 -lt $a.Count) { $path = $a[$k + 1] }
+      if ($a[$k] -like 'http*') { $url = $a[$k] }
+    }
+    $Script:CurlAccepts.Add($acc)
+    $null = $url -match '/v2/library/([^/]+)/manifests/(.+)$'
+    $tag = "$($Matches[1]):$($Matches[2])"
+    $list = $acc -cmatch 'manifest\.list'
+    if ($list -and $Script:Lists -ccontains $tag) {
+      $d = '"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:'
+      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{' + $d + (Get-FakeDigest $tag 'v1') + '","runner":"llamacpp","format":"gguf"},{' + $d + (Get-FakeDigest $tag 'mlx') + '","runner":"mlx","format":"safetensors"}]}'
+    } elseif ($list -and $Script:EmptyLists -ccontains $tag) {
+      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[]}'
+    } else { $body = "manifest:${tag}:v1" }
+    if ($path) { [IO.File]::WriteAllText($path, $body) }
+    return [pscustomobject]@{ Code = 0; Output = @() }
   }
   # ollama.com pages by URL; tag -> tag whose manifest it serves; tag -> bytes.
   $Script:Pages = @{}
@@ -716,6 +733,14 @@ Write-Host 'AFTER THE PULL'
     $one = @(Get-LlmRegistryBuildIds 'y:1b')
     $one.Count | Should -Be 1
     $one[0] | Should -Be (Get-FakeId 'y:1b')
+    # The real fetch asks as Ollama does.
+    $Script:CurlAccepts[$Script:CurlAccepts.Count - 1] | Should -BeExactly 'Accept: application/vnd.ollama.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+    # A list with no entries gives no IDs, so a pick would be unchecked.
+    $Script:EmptyLists = @('z:1b')
+    @(Get-LlmRegistryBuildIds 'z:1b').Count | Should -Be 0
+    $Script:Ollama.Models = @('qwen3.6:35b-a3b'); $Script:Lists = @(); $Script:EmptyLists = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n')
+    Get-Out { Invoke-LlmSync } | Should -Match 'qwen3\.6:35b-a3b .* unchecked'
     $Script:RegDown = $true
     @(Get-LlmRegistryBuildIds 'y:1b').Count | Should -Be 0
   }
