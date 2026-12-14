@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 30 — Rebuild spec: Windows-Local-LLM-Stack (`llmstack-windows.ps1` v1.5.1)
+# 30 — Rebuild spec: Windows-Local-LLM-Stack (`llmstack-windows.ps1` v1.5.2)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -38,7 +38,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/Windows-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 1.5.1 (2026-12-14), tag `1.5.1` |
+| Current version | 1.5.2 (2026-12-14), tag `1.5.2` |
 | Catalogue generation | 3.4.0 |
 | Verified on | CI: real install, re-run, declining Docker Desktop, restart, benchmark, sync and uninstall on **Windows 11 Enterprise ARM64** (build 26200, `windows-11-arm`) and **Windows Server 2025 x64** (`windows-latest`, plus update); 94 Pester tests on 5.1 and 7 |
 | Not verified | local SearXNG in Docker Desktop and the Docker Desktop install (hosted Windows runners cannot run Linux containers), real GPU hardware, Windows 11 x64 (no hosted runner) |
@@ -347,9 +347,13 @@ This mode brings installed models in line with the current picks. **The safety p
 
    The state is one of:
    - `not installed`
-   - `current`: the `ollama list` ID equals the first 12 hex characters of the SHA-256 of the manifest the registry serves for the tag.
-   - `outdated`: the two differ.
-   - `unchecked`: the registry was unreachable or the manifest could not be fetched.
+   - `current`: the `ollama list` ID matches what the registry serves for the tag, asked with `Accept: application/vnd.ollama.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json`:
+     - a **single manifest**: the ID equals the first 12 hex characters of its SHA-256;
+     - a **manifest list** (media type `application/vnd.ollama.manifest.list.v2+json`, one entry per build, such as GGUF for llama.cpp and MLX safetensors): the ID equals the first 12 hex characters of **any** entry's digest. Ollama pulls one entry, chosen by platform and version, and its ID is that entry's digest; any entry is a current build of the tag.
+   - `outdated`: no match.
+   - `unchecked`: the registry was unreachable, the manifest could not be fetched, or a list had no entry digests.
+
+   Before macOS 3.11.2 and Ubuntu and Windows 1.5.2 the check asked for the Docker manifest only. For a tag the registry also serves as a list, that is the GGUF entry, so an MLX pull was always `outdated` and its update downloaded nothing (deepthought, LLM-019 to LLM-021, 2026-12-14: Ollama 0.40.22 pulled `qwen4:35b-a3b` as MLX, ID `8669a5d169d3`, the list's second entry). Registry probes and the refresh's alias IDs still ask for the Docker manifest only.
 
    If no role has a pick, warn "Nothing in the catalogue fits this machine, so there is nothing to sync." and exit 0, before any registry check.
 
@@ -821,6 +825,7 @@ Job timeouts: lint 10 min, unit 15, catalogue 5, end-to-end 75. The sync and uni
 
 - **1.2.0 additions:** `Install-LlmWebUIPackages` passes `open-webui!=0.13.5` to uv; the refresh cases of macOS 3.8.0, with the HTTP layer mocked (`Get-LlmHttpStatus` for probes; a page and manifest fetcher for tags pages, `library?sort=newest` and manifest bodies): tags page candidates, the build-tag filter, the `-q4_K_M` fallback, aliases by manifest ID, SIZE under `de-DE` (`22.7`, never `22,7`), ARCH, the size-probe fallback, `-Discover` without `:latest` and its limit, aliases of kept and pending suggestions on a second refresh, a latest-only page, and the pending-suggestions report in `-Recommend` and `-SyncModels`.
 
+- **1.5.2 additions:** the macOS 3.11.2 cases for manifest lists in `-SyncModels`.
 - **1.5.1 additions:** the macOS 3.11.1 cases for the report when no pending tag fits.
 - **1.5.0 additions:** the macOS 3.11.0 cases for `-AdoptFitting` and the pick changes.
 - **1.4.0 additions:** the refresh cases of macOS 3.10.0 (re-vetting of generated rows and pending lines, the wider build filter, hosted tags, model keys, the coding rule, `-Adopt` including its all-or-nothing refusal, the empty-diff apply, and the report's dense cap and hint), with pages through the `Get-LlmWebPage` mock and answers through the `Read-LlmAnswer` mock.
@@ -832,6 +837,7 @@ Total: 94 tests (91 in 1.2.0, 83 in 1.1.0, 71 in 1.0.3, 66 in 1.0.2, 63 in 1.0.1
 
 | Version | Change |
 |---|---|
+| 1.5.2 (2026-12-14) | `-SyncModels` understands manifest lists: a build pulled as any entry of the list counts as current |
 | 1.5.1 (2026-12-14) | When no pending suggestion fits this machine, the report says so and why, and no longer suggests `-Adopt` |
 | 1.5.0 (2026-12-14) | `-AdoptFitting` adopts every pending suggestion that could be picked on this machine in one confirmed step; `-Adopt` and `-AdoptFitting` print which picks changed; the pending report mentions `-AdoptFitting` |
 | 1.4.0 (2026-12-14) | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `-Adopt <tag>` makes named suggestions live (the way a `-Discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |

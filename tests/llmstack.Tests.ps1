@@ -51,10 +51,11 @@ BeforeAll {
   }
   # ID `ollama list` shows for a build: first 12 hex of SHA-256 of its manifest.
   # The fake registry serves "manifest:<tag>:v1"; stale builds used ":old".
-  function Get-FakeId([string]$Tag, [string]$Rev = 'v1') {
+  function Get-FakeDigest([string]$Tag, [string]$Rev = 'v1') {
     $sha = [Security.Cryptography.SHA256]::Create()
-    (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("manifest:${Tag}:$Rev")) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 12)
+    ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("manifest:${Tag}:$Rev")) | ForEach-Object { $_.ToString('x2') }) -join ''
   }
+  function Get-FakeId([string]$Tag, [string]$Rev = 'v1') { (Get-FakeDigest $Tag $Rev).Substring(0, 12) }
   function Set-Catalog([string[]]$Lines) { [IO.File]::WriteAllText($Script:CatalogPath, (($Lines -join "`n") + "`n")) }
 }
 
@@ -70,9 +71,10 @@ BeforeEach {
   New-Data
   Set-Hw
   Set-Answers @()
-  $Script:Ollama = @{ Models = @(); Stale = @(); PullFail = @(); Down = $false; Embed = @(); Calls = (New-Object System.Collections.Generic.List[string]) }
+  $Script:Ollama = @{ Models = @(); Stale = @(); Mlx = @(); PullFail = @(); Down = $false; Embed = @(); Calls = (New-Object System.Collections.Generic.List[string]) }
   $Script:Live = @()      # tags the fake registry serves; '*' means all
   $Script:RegDown = $false
+  $Script:Lists = @()     # tags the fake registry serves as a manifest list (gguf + mlx)
   $Script:ResumePauseS = 0  # resuming a cut-off pull never waits in tests
 
   Mock Get-LlmOsInfo { [pscustomobject]@{ Caption = 'Microsoft Windows 11 Pro'; Build = $Script:Hw.Build; ProductType = $Script:Hw.Product } }
@@ -99,7 +101,17 @@ BeforeEach {
     return '000'
   }
   Mock Test-LlmRegistryReachable { -not $Script:RegDown }
-  Mock Get-LlmRegistryManifestId { param([string]$Tag) if ($Script:RegDown) { '' } else { Get-FakeId $Tag } }
+  # The registry body for the list-aware fetch: a manifest list for tags in
+  # $Script:Lists (entries "manifest:<tag>:v1" and ":mlx"), else "manifest:<tag>:v1".
+  Mock Get-LlmRegistryManifestFile {
+    param([string]$Tag, [string]$Path)
+    if ($Script:RegDown) { return $false }
+    if ($Script:Lists -ccontains $Tag) {
+      $body = '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"digest":"sha256:' + (Get-FakeDigest $Tag 'v1') + '","runner":"llamacpp"},{"digest":"sha256:' + (Get-FakeDigest $Tag 'mlx') + '","runner":"mlx"}]}'
+    } else { $body = "manifest:${Tag}:v1" }
+    [IO.File]::WriteAllText($Path, $body)
+    return $true
+  }
   # ollama.com pages by URL; tag -> tag whose manifest it serves; tag -> bytes.
   $Script:Pages = @{}
   $Script:Alias = @{}
@@ -123,7 +135,8 @@ BeforeEach {
         $o = @('NAME                      ID              SIZE      MODIFIED')
         foreach ($m in $Script:Ollama.Models) {
           $n = ConvertTo-LlmModelName $m
-          $rev = 'v1'; if ($Script:Ollama.Stale -contains $n) { $rev = 'old' }
+          $rev = 'v1'; if ($Script:Ollama.Mlx -contains $n) { $rev = 'mlx' }
+          if ($Script:Ollama.Stale -contains $n) { $rev = 'old' }
           $o += "$m    $(Get-FakeId $n $rev)    4.1 GB    2 weeks ago"
         }
         return [pscustomobject]@{ Code = 0; Output = $o }
@@ -675,6 +688,36 @@ Write-Host 'AFTER THE PULL'
     $out | Should -Not -Match 'Update gemma4'
     $Script:Ollama.Calls | Should -Contain 'pull qwen3.6:35b-a3b'
     $out | Should -Match 'Updated:\s+qwen3\.6:35b-a3b'
+  }
+  It 'with a manifest list, any entry is current and no entry is outdated (1.5.2)' {
+    $Script:Ollama.Models = @('qwen3.6:35b-a3b', 'gemma4:26b-a4b-it-qat')
+    $Script:Lists = @('qwen3.6:35b-a3b', 'gemma4:26b-a4b-it-qat')
+    $Script:Ollama.Mlx = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n')
+    $out = Get-Out { Invoke-LlmSync }
+    $out | Should -Not -Match 'THROWN'
+    $out | Should -Match 'qwen3\.6:35b-a3b .* current'
+    $out | Should -Match 'gemma4:26b-a4b-it-qat .* current'
+    $out | Should -Not -Match 'Update '
+    # An ID matching no entry is outdated; an MLX-style ID against a single manifest too.
+    $Script:Lists = @('qwen3.6:35b-a3b')
+    $Script:Ollama.Mlx = @('gemma4:26b-a4b-it-qat')
+    $Script:Ollama.Stale = @('qwen3.6:35b-a3b')
+    Set-Answers @('n', 'n', 'n', 'n')
+    $out = Get-Out { Invoke-LlmSync }
+    $out | Should -Match 'qwen3\.6:35b-a3b .* outdated'
+    $out | Should -Match 'gemma4:26b-a4b-it-qat .* outdated'
+  }
+  It 'reads a manifest list and a single manifest from the fetched body (1.5.2)' {
+    $Script:Lists = @('x:1b')
+    $ids = @(Get-LlmRegistryBuildIds 'x:1b')
+    $ids.Count | Should -Be 2
+    $ids | Should -Contain (Get-FakeId 'x:1b' 'mlx')
+    $one = @(Get-LlmRegistryBuildIds 'y:1b')
+    $one.Count | Should -Be 1
+    $one[0] | Should -Be (Get-FakeId 'y:1b')
+    $Script:RegDown = $true
+    @(Get-LlmRegistryBuildIds 'y:1b').Count | Should -Be 0
   }
   It 'a failed update blocks every removal' {
     $Script:Ollama.Models = @('qwen3.6:35b-a3b', 'llama3.3:70b')
